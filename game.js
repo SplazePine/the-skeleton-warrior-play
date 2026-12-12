@@ -6,13 +6,17 @@ import { createPhysics } from "./vendor/physics-system.js";
 import { createCamera } from "./vendor/sidescroll-camera.js";
 import { createCombat, PHYS_BASE, TIERS } from "./vendor/combat-mastery.js";
 import { createAudio } from "./vendor/audio-system.js";
+import { createUI3 } from "./vendor/ui-system-v3.js"; // UI System v3 (frozen Fence 33): runtime UI engine — disclosure, salience, modal FSM, springs, act(), pointers
+import { makeGothic, TIER_LOOK } from "./gothic-ui.js"; // Hand-Painted Gothic skin painted at ui.layout() coordinates
+import { createLivingWorld } from "./living-world.js"; // deterministic living graveyard (uses Lighting System v1)
 
 const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+const GO = makeGothic(ctx);
 const VW = 1280, VH = 720, PPU = 80, GY = 640, WORLD_W = 7200, HK = 0.62;
 const Q = new URLSearchParams(location.search);
 // 4 painted parallax depth layers (Side-Scroll Camera v1 fx rates). L1 sky/castle, L2 mausoleum ridge, L3 crypt walls, L4 play plane + foreground framing.
 const PAR = { sky: 0.10, ridge: 0.35, crypts: 0.68, fore: 1.28 };
-const ONLY = +(Q.get("only") || 0); // debug: draw one depth layer alone (1..4) for the layer breakdown sheet
+const ONLY = +(Q.get("only") || 0); const FREEZE = Q.get("freeze") === "1"; // debug: draw one depth layer alone (1..4) for the layer breakdown sheet
 const toSX = (m) => m * PPU, toSY = (m) => GY - m * PPU;
 
 // ---------- painted assets ----------
@@ -98,7 +102,38 @@ const PROPS = [ ["grave-mound", 210], ["headstone", 90], ["fence", 470], ["fence
 const ANVIL_X = 5450, BOSS_X = 6050, ARENA = { x: 5960, w: 1240 };
 
 // ---------- game state ----------
-let world, hero, combat, cam, S;
+let world, hero, combat, cam, S, ui, LW;
+const UI_SLOTS = { weapon: "weapon", offhand: "offhand", cloak: "cloak", head: "helm" };
+const capT = (t) => t ? t[0].toUpperCase() + t.slice(1) : t;
+const uiTaps = []; let hoverBtn = null;
+function makeUI() {
+  const u = createUI3({ width: VW, height: VH, margin: 18, row: 34, size: 20, slot: 64, slotGap: 12,
+    slots: ["weapon", "offhand", "cloak", "helm"],
+    stats: { time: { label: "TIME", format: "clock", quiet: true }, hp: { label: "HP", base: 100 }, composure: { label: "COMPOSURE", base: 260, quiet: true }, xp: { label: "XP", base: 0 },
+      speed: { label: "SPEED", format: "pct", base: 100, revealOnChange: true }, jump: { label: "JUMP", format: "pct", base: 100, revealOnChange: true }, poise: { label: "POISE", base: 4, revealOnChange: true } } });
+  u.on("tap", (e) => uiTaps.push(e.button));
+  u.on("pulse", (e) => { S && S.pulseFx && S.pulseFx.push({ id: e.id, kind: e.kind, t: 0 }); });
+  // HUD buttons (>=44 px Fitts targets, enter slop + exit hysteresis handled by createUI3)
+  u.button("hud-loadout", { x: VW - 18 - 52 - 10 - 52, y: 16, w: 52, h: 52, state: "hud" });
+  u.button("hud-pause", { x: VW - 18 - 52, y: 16, w: 52, h: 52, state: "hud" });
+  for (const st of ["anvil", "loadout", "pause"]) for (let i = 0; i < 6; i++) u.button(st + "-row" + i, { x: VW * 0.25 + 12, y: VH * 0.15 + 20 + i * 48, w: VW * 0.5 - 24, h: 44, state: st });
+  u.button("anvil-pour", { x: 344, y: 552, w: 190, h: 50, state: "anvil" }); u.button("anvil-equip", { x: 545, y: 552, w: 190, h: 50, state: "anvil" }); u.button("anvil-leave", { x: 746, y: 552, w: 190, h: 50, state: "anvil" });
+  u.button("loadout-equip", { x: 444, y: 552, w: 190, h: 50, state: "loadout" }); u.button("loadout-close", { x: 646, y: 552, w: 190, h: 50, state: "loadout" });
+  u.button("dialogue-next", { x: VW / 2 - 95, y: VH * 0.15 + 210, w: 190, h: 48, state: "dialogue" });
+  u.button("victory-replay", { x: VW / 2 - 110, y: 540, w: 220, h: 52, state: "victory" });
+  return u;
+}
+const uiGear = {};
+function openModal(st) { if (ui.state() !== "hud" && st !== "pause") ui.go("hud"); const r = ui.go(st); if (st === "anvil" || st === "loadout") ui.items(st, ORDER.filter(owns).length + (st === "anvil" ? 1 : 0) || 1); if (st === "pause") ui.items("pause", 3); if (st === "dialogue") ui.items("dialogue", 1); return r; }
+function syncUI() { if (!combat) return; const me = combat.read("warrior");
+  ui.setStat("time", Math.floor(S.runTicks / 60)); ui.setStat("hp", Math.max(0, me.hp)); ui.setStat("composure", me.composure); ui.setStat("xp", S.xp);
+  if (S.feel) { ui.setStat("speed", S.feel.run); ui.setStat("jump", S.feel.jump); ui.setStat("poise", S.feel.poise); }
+  for (const g of ORDER) if (owns(g)) ui.discover(UI_SLOTS[GEAR[g].slot]);
+  for (const slot of ["weapon", "offhand", "cloak", "head"]) { const g = equippedGear(slot); const key = g ? g + ":" + pieceInfo(g).tier : "-"; if (uiGear[slot] !== key) { uiGear[slot] = key; if (g || ui.raw().slots[UI_SLOTS[slot]].found) ui.equip(UI_SLOTS[slot], g ? { name: GNAME[g], tier: capT(pieceInfo(g).tier) } : null); } }
+}
+function heroInfo() { return { x: toSX(hero.x), y: hero.y, vx: hero.vx, vy: hero.vy, grounded: !!hero.grounded, dodging: S.dodgeT > 0 }; }
+function tickAll() { if (S.mode === "dying") { if (--S.dead <= 0) respawn(); } else stepGame(); syncUI(); ui.tick(); LW.step(heroInfo()); if (S.pulseFx) { for (const p of S.pulseFx) p.t++; S.pulseFx = S.pulseFx.filter((p) => p.t < 40); } if (S.anvilFlash > 0) S.anvilFlash--; if (S.anvilMsg > 0) S.anvilMsg--; }
+window.__hashes = () => ({ combat: combat.hash(), ui: ui.hash(), world: LW.hash(), tick: LW.raw().t });
 const keys = {}, pressed = {};
 function newGame() {
   world = createPhysics("gravity -20\nfloor 0\n");
@@ -118,6 +153,8 @@ function newGame() {
   S = { t: 0, runTicks: 0, face: 1, enemies, picks: PICKS0.map((p) => ({ ...p, taken: false })), owned: {}, weaponChoice: null, xp: 0, parries: 0, cleanParries: 0, dodges: 0, kills: 0,
     hitstop: 0, fx: [], shots: [], toasts: [], zone: 1, zoneShown: 0, panel: null, sel: 0, boss: { started: false, intro: 0, wall: false, phase: 1, done: false }, mode: "play",
     ckpt: null, glide: 0, pin: 0, dodgeT: 0, dead: 0, relic: false, hurtFlash: 0, feel: null, feelT: 0, lastPatch: null, prompt: "", kdUI: null, routeHigh: false, routeLow: false, deaths: 0 };
+  ui = makeUI(); for (const k in uiGear) delete uiGear[k]; S.pulseFx = []; S.anvilFlash = 0; S.anvilMsg = 0; S.dlg = null; S.sextonMet = false;
+  LW = createLivingWorld({ ctx, VW, VH, GY, PPU, WORLD_W, PROPS, A, layerLeft, PAR, seed: 1337 });
   applyFeel(true);
   checkpoint();
   toast("Wake, little skeleton. You start with nothing but bones.", 260);
@@ -148,39 +185,52 @@ function fx(kind, x, y, extra = {}) { S.fx.push({ kind, x, y, t: 0, ...extra });
 // ---------- input ----------
 const KMAP = { ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right", ArrowUp: "jump", KeyW: "jump", Space: "jump", ArrowDown: "down", KeyS: "down",
   KeyJ: "attack", KeyZ: "attack", KeyK: "parry", KeyX: "parry", KeyL: "dodge", ShiftLeft: "dodge", ShiftRight: "dodge", KeyU: "skill", KeyC: "skill", KeyE: "use", Enter: "use",
-  Digit1: "g1", Digit2: "g2", Digit3: "g3", Digit4: "g4", Digit5: "g5", Tab: "gear", KeyR: "restart", Escape: "esc", KeyM: "mute" };
+  Digit1: "g1", Digit2: "g2", Digit3: "g3", Digit4: "g4", Digit5: "g5", Tab: "gear", KeyI: "gear", KeyR: "restart", Escape: "esc", KeyP: "pause", KeyM: "mute" };
 addEventListener("keydown", (e) => { const k = KMAP[e.code]; if (!k) return; e.preventDefault(); unlockAudio(); if (!keys[k]) pressed[k] = true; keys[k] = true; });
 addEventListener("keyup", (e) => { const k = KMAP[e.code]; if (k) keys[k] = false; });
 if (matchMedia("(pointer: coarse)").matches || innerWidth < 900) document.body.classList.add("touch");
 document.querySelectorAll("#touch button").forEach((b) => { const k = b.dataset.k;
   b.addEventListener("pointerdown", (e) => { e.preventDefault(); unlockAudio(); if (!keys[k]) pressed[k] = true; keys[k] = true; });
   for (const ev of ["pointerup", "pointerleave", "pointercancel"]) b.addEventListener(ev, () => { keys[k] = false; }); });
-cv.addEventListener("pointerdown", (e) => { unlockAudio(); if (S && (S.mode === "victory" || S.mode === "dead")) pressed.restart = true; });
+// mouse + touch -> createUI3 pointer API (per-pointerId capture, drag-off + pointercancel cancellation, enter/exit hysteresis)
+const toUI = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * VW / r.width, (e.clientY - r.top) * VH / r.height]; };
+function hoverAt(x, y) { hoverBtn = null; if (!ui) return; const B = ui.raw().buttons; for (const id of Object.keys(B)) { const b = B[id]; if (b.state !== ui.state()) continue; const R = b.enter; if (x >= R.x && x <= R.x + R.w && y >= R.y && y <= R.y + R.h) hoverBtn = id; } }
+cv.addEventListener("pointerdown", (e) => { unlockAudio(); if (!ui) return; const [x, y] = toUI(e); try { cv.setPointerCapture(e.pointerId); } catch (_) {} ui.pointer("down", e.pointerId, x, y); hoverAt(x, y); });
+cv.addEventListener("pointermove", (e) => { if (!ui) return; const [x, y] = toUI(e); ui.pointer("move", e.pointerId, x, y); hoverAt(x, y); cv.style.cursor = hoverBtn ? "pointer" : "default"; });
+cv.addEventListener("pointerup", (e) => { if (!ui) return; const [x, y] = toUI(e); ui.pointer("up", e.pointerId, x, y); });
+cv.addEventListener("pointercancel", (e) => { if (!ui) return; const [x, y] = toUI(e); ui.pointer("cancel", e.pointerId, x, y); });
 
 // ---------- tick ----------
 function enemyById(id) { return S.enemies.find((e) => e.id === id); }
 function heroBox() { return { x: hero.x, y: hero.y, hw: 0.35, hh: 0.95 }; }
-function step() {
+function step() { tickAll(); }
+function stepGame() {
   if (pressed.mute) { audioOn = !audioOn; }
-  if (S.mode === "victory" || S.mode === "dead") { if (pressed.restart || pressed.use) { newGame(); } return; }
+  const tapped = uiTaps.splice(0);
+  if (S.mode === "victory" || S.mode === "dead") { if (pressed.restart || pressed.use || tapped.includes("victory-replay")) { newGame(); } return; }
   if (pressed.restart) { newGame(); return; }
-  if (S.panel) { panelInput(); return; }
-  if (S.boss.intro > 0) { S.boss.intro--; S.runTicks++; cam.target(toSX(hero.x), 360, { facing: S.face, vx: 0 }); cam.step(); hero.control({ x: 0, y: 0, jump: false }); world.step(1 / 60); if (S.boss.intro === 0) toast("Parry the YELLOW swings. DODGE the RED flail!", 200, "#ffd36a"); return; }
+  if (ui.state() === "pause") { pauseInput(tapped); return; }
+  if (ui.state() === "hud" && (pressed.esc || pressed.pause || tapped.includes("hud-pause"))) { openModal("pause"); sfx("softrattle"); return; }
+  if (ui.state() === "hud" && tapped.includes("hud-loadout")) pressed.gear = true;
+  const modal = ui.gatesCombat();
+  if (modal) panelInput(tapped);
+  if (S.boss.intro > 0) { S.boss.intro--; S.runTicks++; cam.target(toSX(hero.x), 360, { facing: S.face, vx: 0 }); cam.step(); hero.control({ x: 0, y: 0, jump: false }); world.step(1 / 60); if (S.boss.intro === 0) { if (ui.state() === "dialogue") ui.back(); S.dlg = null; } if (S.boss.intro === 0) toast("Parry the YELLOW swings. DODGE the RED flail!", 200, "#ffd36a"); return; }
   S.t++; S.runTicks++;
   if (S.hitstop > 0) { S.hitstop--; return; }
   const me = combat.read("warrior");
   const down = me.state === "knockdown";
   // hero input -> physics
-  let mx = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+  let mx = modal ? 0 : (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
   const busy = me.state === "windup" || me.state === "active" || me.state === "staggered" || down;
   if (busy && me.move && me.move.kind !== "dodge") mx *= 0.25; if (down || me.state === "staggered") mx = 0;
   if (mx) S.face = mx > 0 ? 1 : -1;
   if (S.dodgeT > 0) { S.dodgeT--; hero.vx = S.face * 11; }
   if (S.pin > 0) { S.pin--; hero.vy = 0; }
-  hero.control({ x: mx, y: keys.down ? -1 : 0, jump: !!keys.jump && !down, drop: keys.down && pressed.jump });
+  hero.control({ x: mx, y: keys.down ? -1 : 0, jump: !!keys.jump && !down && !modal, drop: !modal && keys.down && pressed.jump });
   // combat input
   const ctxs = { wall: !!hero.wall, air: !hero.grounded, ground: !!hero.grounded };
   const wpn = equippedGear("weapon");
+  if (!modal) {
   if (down) { if (pressed.attack || pressed.jump || pressed.use || pressed.parry) combat.control("warrior", { recover: true }); }
   else if (pressed.dodge) combat.control("warrior", { dodge: true });
   else if (pressed.parry) combat.control("warrior", { parry: true });
@@ -188,7 +238,8 @@ function step() {
   else if (pressed.skill) { const sk = combat.skills("warrior"); const pick = sk.find((s) => s.needs ? ctxs[s.needs] : true) || sk[0]; if (pick) combat.control("warrior", { skill: pick.skill, ctx: ctxs }); else toast("No gear skill equipped", 60); }
   else if (keys.parry && me.state === "idle") combat.control("warrior", { guard: true });
   if (pressed.g1) cycleWeapon(); if (pressed.g2) toggleSlot("oak-barrel-buckler"); if (pressed.g3) toggleSlot("tattered-banner-cloak"); if (pressed.g4) toggleSlot("tin-bucket-helm");
-  if (pressed.gear || pressed.g5) { S.panel = "loadout"; S.sel = 0; }
+  if (pressed.gear || pressed.g5) { openModal("loadout"); sfx("softrattle"); }
+  }
   // enemies AI -> combat controls + physics control
   for (const e of S.enemies) enemyThink(e);
   world.step(1 / 60);
@@ -205,15 +256,18 @@ function step() {
   S.shots = S.shots.filter((s) => s.life > 0);
   // pickups / interact
   S.prompt = "";
-  for (const p of S.picks) { if (p.taken) continue; if (Math.abs(p.x / PPU - hero.x) < 0.9 && Math.abs(p.y - (hero.y - 0.6)) < 1.6) { S.prompt = "E — take " + (p.relic ? "Forgotten Bone Relic (+150 Mastery XP)" : GNAME[p.gear]); if (pressed.use) takePick(p); } }
-  if (Math.abs(ANVIL_X / PPU - hero.x) < 1.4 && !S.prompt) { S.prompt = "E — use The Old Sexton's Anvil (upgrade & loadout)"; if (pressed.use) { S.panel = "anvil"; S.sel = 0; healTo(100); checkpoint(); sfx("clang"); } }
+  for (const p of S.picks) { if (p.taken) continue; if (Math.abs(p.x / PPU - hero.x) < 0.9 && Math.abs(p.y - (hero.y - 0.6)) < 1.6) { S.prompt = "E — take " + (p.relic ? "Forgotten Bone Relic (+150 Mastery XP)" : GNAME[p.gear]); if (pressed.use && !modal) takePick(p); } }
+  if (Math.abs(ANVIL_X / PPU - hero.x) < 1.4 && !S.prompt) { S.prompt = "E — use The Old Sexton's Anvil (upgrade & loadout)"; if (pressed.use && !modal) { openModal("anvil"); healTo(100); checkpoint(); sfx("clang"); } }
+  if (!S.sextonMet && Math.abs(ANVIL_X / PPU - hero.x) < 6 && ui.state() === "hud") { S.sextonMet = true; S.dlg = { who: "THE OLD SEXTON (a voice in the anvil-smoke)", lines: ["“Bones that walk still need tending. Feed my anvil your Mastery XP,", "and your scrap will remember every clean parry you ever made.”"], t: 300 }; openModal("dialogue"); }
+  if (S.dlg && S.dlg.who.startsWith("THE OLD") && ui.state() === "dialogue" && --S.dlg.t <= 0) { ui.back(); S.dlg = null; }
   // zones
   const zx = toSX(hero.x); const z = ZONES.find((z) => zx >= z.x0 && zx < z.x1) || ZONES[0];
   if (z.id !== S.zone) { S.zone = z.id; if (z.id > S.zoneShown) { S.zoneShown = z.id; toast("Zone " + z.id + " — " + z.name, 200, "#ffd9a0"); checkpoint(); } }
   if (z.id === 2) { if (hero.y > 2.5) S.routeHigh = true; else if (zx > 1650) S.routeLow = true; }
   // boss start
   if (!S.boss.started && zx > BOSS_X) { S.boss.started = true; S.boss.intro = 270; checkpoint();
-    world.createBody({ name: "arenaGate", shape: "aabb", type: "static", mass: 0, x: ARENA.x / PPU - 0.3, y: 10, hw: 0.3, hh: 10 }); S.boss.wall = true; sfx("warn"); }
+    world.createBody({ name: "arenaGate", shape: "aabb", type: "static", mass: 0, x: ARENA.x / PPU - 0.3, y: 10, hw: 0.3, hh: 10 }); S.boss.wall = true; sfx("warn");
+    S.dlg = { who: "THE MAUSOLEUM BULLY", boss: true, lines: ["“Who's gonna stop me — YOU?! You're that creaking skeleton from outside the mausoleum,", "from that little unmarked grave nobody ever visits!”"] }; openModal("dialogue"); }
   // knockdown UI data
   S.kdUI = down ? combat.read("warrior").kd : null;
   if (down && S.kdUI && combat.tick % 4 === 0 && S.kdUI.target - combat.tick < 3 && S.kdUI.target >= combat.tick) {}
@@ -266,20 +320,22 @@ function contacts() {
 function onEvent(ev) {
   const e = enemyById(ev.who); const hx = hero.x, hy = hero.y;
   switch (ev.k) {
-    case "telegraph": { const en = enemyById(ev.who); if (en) { en.tell = { color: ev.color, from: ev.from, to: ev.to }; } if (ev.color === "red") sfx("warn"); else sfx("yellow"); break; }
+    case "telegraph": { const en = enemyById(ev.who); if (en) { en.tell = { color: ev.color, from: ev.from, to: ev.to };
+        if (Math.abs(en.x - hero.x) < 9) { const dur = Math.max(12, ev.to - combat.tick + 6); ui.attend("tell", dur, ev.color === "red" ? "DODGE" : "PARRY"); if (ev.color === "red") ui.vignette({ id: "red-tell", strength: 0.85, ticks: dur });
+          if (ui.raw && ui.states[ui.state()].interruptible && Math.abs(en.x - hero.x) < 7) ui.interrupt("enemy-swing"); } } if (ev.color === "red") sfx("warn"); else sfx("yellow"); break; }
     case "parried": if (ev.who === "warrior") { S.parries++; if (ev.clean) S.cleanParries++; const at = enemyById(ev.by); fx("spark", (hx + (at ? at.x : hx)) / 2, hy + 0.3, { c: "#fff4c0", life: 24 }); sfx("clang"); if (at) at.kb = Math.sign(at.x - hx) * 1.2; toast(ev.clean ? "PERFECT PARRY!" : "Parry!", 50, "#ffe9a0"); } break;
     case "parry-rejected": toast("RED tell — can't parry! DODGE!", 70, "#ff7a6a"); break;
     case "dodged": if (ev.who === "warrior") { S.dodges++; if (ev.clean) toast("Clean dodge!", 40, "#bde3ff"); } break;
     case "dodge": if (ev.who === "warrior") { S.dodgeT = 7; sfx("dodge"); } break;
     case "guarded": if (ev.who === "warrior") { fx("spark", hx + S.face * 0.5, hy + 0.2, { c: "#d9c38a" }); sfx("clang"); } break;
     case "unblockable": if (ev.who === "warrior") toast("Unblockable RED smash!", 60, "#ff7a6a"); break;
-    case "hit": if (ev.who === "warrior") { S.lastHitBy = ev.by + "/" + ev.move; S.hurtFlash = 14; sfx("hurt"); cam.shake(0.35 + ev.dmg / 60); fx("burst", hx, hy + 0.2, { c: "#ff9966" }); }
+    case "hit": if (ev.who === "warrior") { S.lastHitBy = ev.by + "/" + ev.move; S.hurtFlash = 14; ui.vignette({ id: "hurt", color: "#8a0d12", strength: Math.min(1, 0.45 + ev.dmg / 40), ticks: 22 }); if (ui.states[ui.state()].interruptible) ui.interrupt("enemy-hit"); sfx("hurt"); cam.shake(0.35 + ev.dmg / 60); fx("burst", hx, hy + 0.2, { c: "#ff9966" }); }
       else if (e) { e.flash = 8; e.kb = Math.sign(e.x - hx) * (ev.dmg > 15 ? 1.6 : 0.8); fx("spark", e.x, e.y + 0.2, { c: "#fff2c8" }); sfx(equippedGear("weapon") === "rusted-bell-clapper" ? "thud" : "hit"); if (ev.dmg > 15) cam.shake(0.3); } break;
     case "posturebreak": if (e) { toast(ETYPE[e.type] && e.type === "warden" ? "The Warden is STAGGERED — punish him!" : "Posture broken!", 60, "#ffd36a"); sfx("break"); } break;
-    case "knockdown": if (ev.who === "warrior") { toast(ev.mode === "bone-scramble" ? "KNOCKED DOWN — Bone Scramble! Mash ATTACK on the rattles!" : "KNOCKED DOWN — Composure Snap: press ATTACK on the heartbeat!", 160, "#ffb0a0"); sfx("break"); } break;
+    case "knockdown": if (ev.who === "warrior") { ui.interrupt("knockdown"); ui.attend("heart", 200, ev.mode === "bone-scramble" ? "BONE SCRAMBLE" : "COMPOSURE SNAP"); toast(ev.mode === "bone-scramble" ? "KNOCKED DOWN — Bone Scramble! Mash ATTACK on the rattles!" : "KNOCKED DOWN — Composure Snap: press ATTACK on the heartbeat!", 160, "#ffb0a0"); sfx("break"); } break;
     case "bone": sfx("rattle"); break;
     case "heartbeat": sfx("beat"); break;
-    case "comeback": if (ev.who === "warrior") { toast(ev.mode === "composure-snap" ? "COMPOSURE SNAP! The Heart of the Warrior!" : "Up again — scrambled back to your feet!", 110, "#ffe28a"); cam.shake(0.3); } break;
+    case "comeback": if (ev.who === "warrior") { ui.attend("heart", 1, null); toast(ev.mode === "composure-snap" ? "COMPOSURE SNAP! The Heart of the Warrior!" : "Up again — scrambled back to your feet!", 110, "#ffe28a"); cam.shake(0.3); } break;
     case "hitstop": S.hitstop = Math.min(ev.ticks, 10); break;
     case "tierup": toast(GNAME[ev.gear] + " rose " + ev.from.toUpperCase() + " → " + ev.to.toUpperCase() + (ev.unlocked.length ? " — unlocked " + ev.unlocked.join(", ") : ""), 260, "#ffe28a"); sfx("tier"); applyFeel(); break;
     case "effect": if (ev.who === "warrior" && ev.effect) { const k = ev.effect.kind;
@@ -288,7 +344,7 @@ function onEvent(ev) {
         if (k === "slam") { sfx("thud"); cam.shake(0.7); fx("ring", hx + S.face * 0.6, 0.1, { life: 30, c: "#ffcf7a" }); for (const en of S.enemies) if (en.alive && Math.abs(en.x - hx) < ev.effect.radius && Math.abs(en.y - hy) < 2.5) { en.stun = ev.effect.stun; en.kb = Math.sign(en.x - hx) * 2; en.flash = 10; } } } break;
     case "combo": if (ev.who === "warrior") toast("Combo: " + ev.combo + "!", 60, "#ffe9a0"); break;
     case "hp0": if (ev.who === "warrior") { if (window.__deaths) window.__deaths.push(S.zone + ":" + (S.lastHitBy || "?")); S.mode = "dying"; S.dead = 90; sfx("die"); } else if (e && e.alive) { e.alive = false; e.dead = 1; S.kills++; S.xp += e.T.xp; sfx("die"); if (e.T.xp) toast("+" + e.T.xp + " Mastery XP", 60, "#c8e6a0");
-        if (e.type === "warden") { S.boss.done = true; S.mode = "victory"; S.final = { ticks: S.runTicks }; } } break;
+        if (e.type === "warden") { S.boss.done = true; S.mode = "victory"; S.final = { ticks: S.runTicks }; if (ui.state() !== "hud") ui.go("hud"); ui.go("victory"); } } break;
   }
 }
 function respawn() { S.deaths++; const c = S.ckpt; combat.restore(c.snap); healTo(100); hero.x = c.x; hero.y = c.y; hero.vx = hero.vy = 0;
@@ -298,16 +354,34 @@ function respawn() { S.deaths++; const c = S.ckpt; combat.restore(c.snap); healT
 
 // ---------- panels: loadout & anvil ----------
 const ORDER = ["bent-fence-picket", "rusted-bell-clapper", "oak-barrel-buckler", "tattered-banner-cloak", "tin-bucket-helm"];
-function panelInput() {
-  const list = ORDER.filter(owns);
-  if (pressed.esc || pressed.gear || (S.panel === "loadout" && pressed.g5) || (pressed.use && S.panel === "loadout")) { S.panel = null; return; }
-  if (S.panel === "anvil" && pressed.use) { S.panel = null; toast("The anvil cools. The Mausoleum Gate waits to the east.", 160); return; }
-  if (pressed.down) S.sel = (S.sel + 1) % Math.max(1, list.length); if (pressed.jump) S.sel = (S.sel - 1 + list.length) % Math.max(1, list.length);
+function pourXP(g) { // optimistic, idempotent: applies on frame 1; createUI3 refuses a same-group repeat inside 12 ticks (no double-spend)
+  const amt = Math.min(100, S.xp); if (amt <= 0) { toast("No Mastery XP left — earn more by fighting clean!", 90); return { ok: false, reason: "empty" }; }
+  const before = { snap: combat.snapshot(), xp: S.xp };
+  const r = ui.act("pour:" + g + ":" + ui.now(), { group: "pour:" + g, apply: () => { S.xp -= amt; combat.upgrade("warrior", S.owned[g], amt); S.anvilFlash = 26; S.anvilMsg = 90; fx("spark", ANVIL_X / PPU, 0.9, { c: "#ffd56a", life: 26 }); sfx("clang"); for (const ev of combat.events()) onEvent(ev); },
+    undo: () => { combat.restore(before.snap); S.xp = before.xp; applyFeel(true); } });
+  if (r.ok) ui.resolve(r.id, true); else if (r.reason === "guard") toast("Steady… the iron is still ringing", 40, "#d8c8a0");
+  return r; }
+function panelInput(tapped) {
+  const st = ui.state(), list = ORDER.filter(owns);
+  if (st === "dialogue") { if (pressed.use || pressed.attack || pressed.esc || tapped.includes("dialogue-next")) { if (S.dlg && S.dlg.boss) S.boss.intro = 1; else { ui.back(); S.dlg = null; } } return; }
+  if (st === "victory") return;
+  if (st === "loadout" || st === "anvil") ui.items(st, list.length + (st === "anvil" ? 1 : 0) || 1);
+  for (const b of tapped) { const m = /-row(d)$/.exec(b); if (m) { if (ui.focus() === +m[1]) pressed.attack = st === "anvil" ? true : (pressed.parry = true, false); ui.focus(+m[1]); } }
+  if (pressed.esc || pressed.gear || (st === "loadout" && (pressed.g5 || pressed.use)) || tapped.includes("loadout-close")) { ui.input("cancel"); return; }
+  if (st === "anvil" && (pressed.use || tapped.includes("anvil-leave"))) { ui.back(); toast("The anvil cools. The Mausoleum Gate waits to the east.", 160); return; }
+  if (pressed.down) ui.input("down"); if (pressed.jump) ui.input("up");
   if (pressed.g1) cycleWeapon(); if (pressed.g2) toggleSlot("oak-barrel-buckler"); if (pressed.g3) toggleSlot("tattered-banner-cloak"); if (pressed.g4) toggleSlot("tin-bucket-helm");
-  const g = list[S.sel]; if (!g) return;
-  if (pressed.parry || pressed.right || pressed.left) toggleSlot(g);
-  if (S.panel === "anvil" && pressed.attack) { const amt = Math.min(100, S.xp); if (amt <= 0) { toast("No Mastery XP left — earn more by fighting clean!", 90); return; }
-    S.xp -= amt; combat.upgrade("warrior", S.owned[g], amt); sfx("clang"); for (const ev of combat.events()) onEvent(ev); }
+  const g = list[ui.focus()];
+  if (st === "anvil" && !g && (pressed.attack || pressed.parry)) { ui.back(); return; } // "Leave" row
+  if (!g) return;
+  if (pressed.parry || pressed.right || pressed.left || tapped.includes("anvil-equip") || tapped.includes("loadout-equip")) toggleSlot(g);
+  if (st === "anvil" && (pressed.attack || tapped.includes("anvil-pour"))) pourXP(g);
+}
+function pauseInput(tapped) {
+  for (const b of tapped) { const m = /^pause-row(d)$/.exec(b); if (m) { ui.focus(+m[1]); pressed.attack = true; } }
+  if (pressed.esc || pressed.pause) { ui.back(); return; }
+  if (pressed.down) ui.input("down"); if (pressed.jump) ui.input("up");
+  if (pressed.attack || pressed.use) { const f = ui.focus(); if (f === 0) ui.back(); else if (f === 1) newGame(); else { audioOn = !audioOn; } }
 }
 
 // ---------- render ----------
@@ -446,9 +520,9 @@ function render() {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   const L = {}; for (const l of cam.layers({ snap: true })) { const m = l.matrix.slice(); if (l.id !== "play") m[5] = 0; L[l.id] = m; } const view = cam.view();
   if (ONLY) { ctx.fillStyle = "#07060c"; ctx.fillRect(0, 0, VW, VH); }
-  if (!ONLY || ONLY === 1) drawSky(L, view);
-  if (!ONLY || ONLY === 2) drawRidge(L, view);
-  if (!ONLY || ONLY === 3) drawCrypts(L, view);
+  if (!ONLY || ONLY === 1) { drawSky(L, view); LW.sky(view, L.sky); }
+  if (!ONLY || ONLY === 2) { drawRidge(L, view); LW.ridge(view, L.ridge); }
+  if (!ONLY || ONLY === 3) { drawCrypts(L, view); LW.mid(view, L.crypts); }
   if (ONLY && ONLY < 4) { ctx.setTransform(1, 0, 0, 1, 0, 0); return; }
   const left = view.left;
   // play layer
@@ -461,6 +535,7 @@ function render() {
       ctx.save(); ctx.translate(x, GY + 2); ctx.scale(1, 0.25); const g = ctx.createRadialGradient(0, 0, 4, 0, 0, 260); g.addColorStop(0, "rgba(255,176,80,0.42)"); g.addColorStop(1, "rgba(255,150,60,0)"); ctx.fillStyle = g; ctx.fillRect(-260, -260, 520, 520); ctx.restore(); }
   }
   for (const [n, x] of PROPS) { if (x < left - 300 || x > left + VW + 300) continue; const im = A[n]; ctx.drawImage(im, x - im.width / 2, GY + 6 - im.height, im.width, im.height); }
+  LW.playBack(view); ctx.setTransform(...L.play); // ground fog (parts on dash / landing), perched ravens that startle, will-o'-wisps
   for (const p of PLATS) { const top = toSY(p[2]);
     if (!p[3]) { ctx.fillStyle = "#1c1720"; ctx.fillRect(p[0] + 6, top + 22, p[1] - p[0] - 12, GY - top - 22); ctx.fillStyle = "rgba(60,50,70,0.6)"; for (let y = top + 34; y < GY; y += 26) ctx.fillRect(p[0] + 6, y, p[1] - p[0] - 12, 2); }
     drawLedge(p[0], p[1], top); }
@@ -480,75 +555,121 @@ function render() {
     if (f.kind === "ring") { ctx.strokeStyle = f.c; ctx.lineWidth = 6; ctx.beginPath(); ctx.ellipse(x, y, 30 + u * 220, 8 + u * 30, 0, 0, 7); ctx.stroke(); }
     ctx.restore(); }
   // Layer 4b: foreground framing (1.28x) — bottom edge below the knees + top overhangs only
+  LW.playFront(view);
   drawFore(L, view);
+  LW.weather(view);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   // fog + vignette
   const vg = ctx.createRadialGradient(VW / 2, VH / 2, 300, VW / 2, VH / 2, 800); vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,0.55)"); ctx.fillStyle = vg; ctx.fillRect(0, 0, VW, VH);
-  if (S.hurtFlash) { ctx.fillStyle = "rgba(160,20,20," + S.hurtFlash / 40 + ")"; ctx.fillRect(0, 0, VW, VH); }
-  const redNear = S.enemies.some((e) => e.alive && e.tell && e.tell.color === "red" && combat.tick <= e.tell.to && Math.abs(e.x - hero.x) < 6);
-  if (redNear) { ctx.strokeStyle = "rgba(255,40,30," + (0.35 + 0.25 * Math.sin(S.t / 3)) + ")"; ctx.lineWidth = 18; ctx.strokeRect(9, 9, VW - 18, VH - 18); }
   if (!ONLY) drawHUD();
 }
 function bar(x, y, w, h, v, col, label) { ctx.fillStyle = "rgba(10,6,14,0.75)"; ctx.fillRect(x - 2, y - 2, w + 4, h + 4); ctx.fillStyle = col; ctx.fillRect(x, y, w * Math.max(0, Math.min(1, v)), h); ctx.strokeStyle = "#8a7550"; ctx.lineWidth = 1; ctx.strokeRect(x - 2, y - 2, w + 4, h + 4);
   ctx.fillStyle = "#e9dcb4"; ctx.font = "12px Georgia"; ctx.textAlign = "left"; ctx.fillText(label, x + 4, y + h - 2); }
 function fmt(t) { const s = Math.floor(t / 60); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
-function drawHUD() {
-  const me = combat.read("warrior");
-  ctx.fillStyle = "rgba(12,8,18,0.62)"; ctx.fillRect(14, 12, 330, 108); ctx.strokeStyle = "#6e5a3a"; ctx.strokeRect(14, 12, 330, 108);
-  ctx.fillStyle = "#efe2bb"; ctx.font = "bold 16px Georgia"; ctx.textAlign = "left"; ctx.fillText("THE SKELETON WARRIOR", 24, 32);
-  bar(24, 40, 300, 14, me.hp / 100, "#b8382e", "Bones " + me.hp);
-  bar(24, 60, 300, 10, me.posture / 100, "#d79a3a", "Posture");
-  bar(24, 76, 300, 10, me.composure / 1000, "#5fa8c8", "Composure " + me.composure);
-  ctx.fillStyle = "#cfe3a8"; ctx.font = "13px Georgia"; ctx.fillText("Mastery XP: " + S.xp + "   Kills: " + S.kills + "   Parries: " + S.parries, 24, 108);
-  // gear slots
-  const slots = [["weapon", "1"], ["offhand", "2"], ["cloak", "3"], ["head", "4"]]; let x = 360;
-  for (const [slot, key] of slots) { const g = equippedGear(slot); ctx.fillStyle = "rgba(12,8,18,0.7)"; ctx.fillRect(x, 14, 64, 64); ctx.strokeStyle = "#6e5a3a"; ctx.strokeRect(x, 14, 64, 64);
-    if (g) { const im = g === "bent-fence-picket" ? A.picketR : A[GIMG[g]]; const s = Math.min(56 / im.width, 56 / im.height); ctx.drawImage(im, x + 32 - im.width * s / 2, 46 - im.height * s / 2, im.width * s, im.height * s);
-      const pi = pieceInfo(g); const t = TIERS.indexOf(pi.tier); ctx.fillStyle = TIERCOL[t]; ctx.fillRect(x, 66, 64, 12); ctx.fillStyle = "#140c08"; ctx.font = "bold 10px Georgia"; ctx.textAlign = "center"; ctx.fillText(pi.tier.toUpperCase(), x + 32, 76); }
-    else { ctx.fillStyle = "#6c5f50"; ctx.font = "11px Georgia"; ctx.textAlign = "center"; ctx.fillText(slot === "weapon" ? "fists" : "empty", x + 32, 50); }
-    ctx.fillStyle = "#d8c590"; ctx.font = "10px Georgia"; ctx.textAlign = "left"; ctx.fillText(key, x + 3, 25); x += 70; }
-  // feel indicator
-  const f = S.feel; ctx.textAlign = "left"; ctx.font = (S.feelT > 0 ? "bold " : "") + "13px Georgia"; ctx.fillStyle = S.feelT > 0 ? "#ffe9a0" : "#bfb08c";
-  ctx.fillText("Feel — speed " + f.run + "% · jump " + f.jump + "% · poise " + f.poise + " · load " + f.weight, 360, 96);
-  // timer + zone
-  ctx.textAlign = "center"; ctx.fillStyle = "#efe2bb"; ctx.font = "bold 22px Georgia"; ctx.fillText(fmt(S.runTicks), VW - 90, 40); ctx.font = "12px Georgia"; ctx.fillText("STAGE 1 · ZONE " + S.zone + "/6", VW - 90, 58);
-  ctx.font = "italic 13px Georgia"; ctx.fillText(ZONES[S.zone - 1].name, VW - 90, 74);
-  // toasts
-  S.toasts.forEach((t, i) => { ctx.globalAlpha = Math.min(1, t.t / 30); ctx.font = "bold 20px Georgia"; ctx.fillStyle = "rgba(0,0,0,0.6)"; ctx.fillText(t.text, VW / 2 + 2, 172 + i * 30); ctx.fillStyle = t.color; ctx.fillText(t.text, VW / 2, 170 + i * 30); ctx.globalAlpha = 1; });
-  if (S.prompt) { ctx.font = "16px Georgia"; const w = ctx.measureText(S.prompt).width + 30; ctx.fillStyle = "rgba(12,8,18,0.8)"; ctx.fillRect(VW / 2 - w / 2, VH - 64, w, 32); ctx.fillStyle = "#ffe9b0"; ctx.fillText(S.prompt, VW / 2, VH - 43); }
-  // boss bar + line
+function drawHUD() { // every UI element below is painted at the coordinates createUI3's layout() returns (createUI3's placeholder boxes are never used)
+  const me = combat.read("warrior"), L = ui.layout(), t = LW.raw().t, by = {}; for (const it of L) by[it.id] = it;
+  const st = ui.state(), modalOpen = st !== "hud";
+  // world-anchored overlays below the HUD plane
+  overlays(me);
+  for (const it of L) {
+    if (it.kind === "vignette") paintVignette(it);
+    else if (it.kind === "plate") paintPlate(it, by, me, t);
+    else if (it.kind === "slot") paintSlot(it, t);
+    else if (it.kind === "badge") GO.badge(it.x - 64 + 18 + 1, it.y + 6 + 64 - 17, it.tier, it.alpha);
+    else if (it.kind === "pulse") paintPulse(it, by);
+    else if (it.kind === "salient") paintSalient(it, t);
+    else if (it.kind === "panel") paintPanel(it, by, t);
+    else if (it.kind === "highlight") paintHighlight(it, t);
+    else if (it.kind === "button" && it.id.startsWith("button:hud-")) paintHudButton(it);
+  }
+  if (!modalOpen) paintZone();
+  if (S.mode === "dying" || S.mode === "dead") { ctx.fillStyle = "rgba(20,0,0,0.55)"; ctx.fillRect(0, 0, VW, VH); GO.text("Your bones scatter…", VW / 2, VH / 2, { font: "bold 40px Georgia", align: "center", color: "#f0d8c0" }); }
+}
+function overlays(me) {
+  S.toasts.forEach((t, i) => { if (i > 2) return; GO.text(t.text, VW / 2, 300 + i * 28, { font: "bold 19px Georgia", align: "center", color: t.color, alpha: Math.min(1, t.t / 30) * (ui.attention() ? 0.55 : 1) }); });
+  if (S.prompt && ui.state() === "hud") { ctx.font = "16px Georgia"; const w = ctx.measureText(S.prompt).width + 40; GO.frame(VW / 2 - w / 2, VH - 70, w, 34, { rivets: true }); GO.text(S.prompt, VW / 2, VH - 47, { font: "16px Georgia", align: "center", color: "#ffe9b0" }); }
   const W = S.enemies.find((e) => e.type === "warden");
-  if (S.boss.started && W.alive) { const r = combat.read(W.id); ctx.fillStyle = "rgba(12,8,18,0.75)"; ctx.fillRect(VW / 2 - 300, VH - 58, 600, 30); bar(VW / 2 - 290, VH - 50, 580, 14, r.hp / W.T.hp, "#8e2a6a", "THE MAUSOLEUM BULLY · Graveyard Warden — phase " + S.boss.phase); }
-  if (S.boss.intro > 0) { ctx.fillStyle = "rgba(8,5,12,0.86)"; ctx.fillRect(140, 250, 1000, 110); ctx.strokeStyle = "#a07a40"; ctx.strokeRect(140, 250, 1000, 110);
-    ctx.fillStyle = "#ffcf8a"; ctx.font = "bold 16px Georgia"; ctx.textAlign = "left"; ctx.fillText("THE MAUSOLEUM BULLY", 160, 274); ctx.fillStyle = "#f3e6c4"; ctx.font = "italic 19px Georgia";
-    ctx.fillText("\u201cWho's gonna stop me \u2014 YOU?! You're that creaking skeleton from outside the mausoleum,", 160, 304); ctx.fillText("from that little unmarked grave nobody ever visits!\u201d", 160, 332); }
+  if (S.boss.started && W.alive && S.boss.intro === 0) { const r = combat.read(W.id); GO.frame(VW / 2 - 310, VH - 66, 620, 40, { gold: true });
+    GO.liquid(VW / 2 - 296, VH - 46, 592, 12, r.hp / W.T.hp, "#c03a8a", "#4a0e34", LW.raw().t, 1, 0); GO.text("THE MAUSOLEUM BULLY · Graveyard Warden — phase " + S.boss.phase, VW / 2, VH - 51, { font: "bold 12px Georgia", align: "center", color: "#ffd9e8" }); }
   if (S.kdUI) { const kd = S.kdUI; const until = kd.target - combat.tick; ctx.save(); ctx.translate(toSX(hero.x) - cam.view().left, toSY(hero.y) - 120); const pulse = Math.max(0, 1 - Math.abs(until) / 12);
-    ctx.strokeStyle = "rgba(255,230,160," + (0.4 + pulse * 0.6) + ")"; ctx.lineWidth = 3 + pulse * 5; ctx.beginPath(); ctx.arc(0, 0, 22 + pulse * 14, 0, 7); ctx.stroke(); ctx.fillStyle = "#ffe9b0"; ctx.font = "bold 14px Georgia"; ctx.textAlign = "center"; ctx.fillText("RISE! " + (kd.got || 0) + "/" + kd.need, 0, 5); ctx.restore(); }
-  ctx.font = "11px Georgia"; ctx.textAlign = "left"; ctx.fillStyle = "rgba(230,215,180,0.75)"; ctx.fillText("A/D move · W/Space jump · J attack · K parry (hold guard) · L dodge · U skill · E interact · 1-4 gear · Tab loadout · R restart · M sound", 16, VH - 10);
-  if (S.panel) drawPanel();
-  if (S.mode === "dying" || S.mode === "dead") { ctx.fillStyle = "rgba(20,0,0,0.55)"; ctx.fillRect(0, 0, VW, VH); ctx.fillStyle = "#f0d8c0"; ctx.font = "bold 40px Georgia"; ctx.textAlign = "center"; ctx.fillText("Your bones scatter…", VW / 2, VH / 2); }
-  if (S.mode === "victory") drawVictory();
+    ctx.strokeStyle = "rgba(255,230,160," + (0.4 + pulse * 0.6) + ")"; ctx.lineWidth = 3 + pulse * 5; ctx.beginPath(); ctx.arc(0, 0, 22 + pulse * 14, 0, 7); ctx.stroke(); ctx.restore(); GO.text("RISE! " + (kd.got || 0) + "/" + kd.need, toSX(hero.x) - cam.view().left, toSY(hero.y) - 115, { font: "bold 14px Georgia", align: "center", color: "#ffe9b0" }); }
+  // minimal hint ribbon (bottom-right, out of the slots' way)
+  const hint = "A/D move · W jump · J attack · K parry · L dodge · U skill · E use · Tab gear · Esc pause"; ctx.font = "11px Georgia"; const hw = ctx.measureText(hint).width + 28;
+  ctx.save(); ctx.globalAlpha = 0.8; ctx.fillStyle = "rgba(10,8,14,0.7)"; ctx.fillRect(VW - 18 - hw, VH - 28, hw, 20); ctx.strokeStyle = "#5c4a2e"; ctx.strokeRect(VW - 18 - hw, VH - 28, hw, 20); ctx.restore(); GO.text(hint, VW - 32, VH - 14, { font: "11px Georgia", align: "right", color: "rgba(233,220,180,0.85)" });
 }
-function drawPanel() {
-  const list = ORDER.filter(owns); const anvil = S.panel === "anvil";
-  ctx.fillStyle = "rgba(6,4,10,0.86)"; ctx.fillRect(250, 120, 780, 470); ctx.strokeStyle = "#b08a4a"; ctx.lineWidth = 2; ctx.strokeRect(250, 120, 780, 470);
-  ctx.textAlign = "center"; ctx.fillStyle = "#ffd9a0"; ctx.font = "bold 26px Georgia"; ctx.fillText(anvil ? "THE OLD SEXTON'S ANVIL" : "LOADOUT", 640, 158);
-  ctx.font = "italic 14px Georgia"; ctx.fillStyle = "#d8c8a0"; ctx.fillText(anvil ? "Choose which piece drinks your Mastery XP.  W/S select · J pour 100 XP · K toggle equip · E leave" : "W/S select · K toggle equip · 1-4 quick swap · Tab/E close", 640, 182);
-  ctx.textAlign = "left"; ctx.fillStyle = "#cfe3a8"; ctx.font = "bold 16px Georgia"; ctx.fillText("Mastery XP to pour: " + S.xp, 280, 214);
-  if (!list.length) { ctx.fillStyle = "#bba"; ctx.fillText("No gear found yet — you are pure bare bones.", 280, 260); }
-  list.forEach((g, i) => { const y = 232 + i * 66; const pi = pieceInfo(g); const t = TIERS.indexOf(pi.tier); const sel = i === S.sel;
-    ctx.fillStyle = sel ? "rgba(120,90,40,0.35)" : "rgba(40,30,40,0.35)"; ctx.fillRect(272, y, 736, 58); if (sel) { ctx.strokeStyle = "#ffd56a"; ctx.strokeRect(272, y, 736, 58); }
-    const im = g === "bent-fence-picket" ? A.picketR : A[GIMG[g]]; const s = Math.min(70 / im.width, 50 / im.height); ctx.drawImage(im, 312 - im.width * s / 2, y + 29 - im.height * s / 2, im.width * s, im.height * s);
-    ctx.fillStyle = "#efe2bb"; ctx.font = "bold 16px Georgia"; ctx.fillText(GNAME[g] + (pi.equipped ? "   [EQUIPPED]" : ""), 360, y + 22);
-    ctx.font = "13px Georgia"; ctx.fillStyle = TIERCOL[t]; const nx = pi.next; ctx.fillText(pi.tier.toUpperCase() + "  ·  xp " + pi.xp + (nx ? " / " + nx : " (max)") + (pi.rules.length ? "  ·  rules: " + pi.rules.join(", ") : ""), 360, y + 44);
-    ctx.fillStyle = "rgba(255,255,255,0.12)"; ctx.fillRect(780, y + 34, 210, 8); ctx.fillStyle = TIERCOL[Math.min(3, t + 1)]; const base = [0, 100, 400, 1200][t]; ctx.fillRect(780, y + 34, nx ? 210 * (pi.xp - base) / (nx - base) : 210, 8); });
-  const f = S.feel; ctx.fillStyle = "#ffe9a0"; ctx.font = "15px Georgia"; ctx.fillText("Gear-feel now: speed " + f.run + "% · jump " + f.jump + "% · poise " + f.poise + " · load " + f.weight + "   (Combat Mastery → Physics v2)", 280, 572);
-}
-function drawVictory() { const F = S.final; ctx.fillStyle = "rgba(6,4,10,0.84)"; ctx.fillRect(0, 0, VW, VH); ctx.textAlign = "center"; ctx.fillStyle = "#ffd98a"; ctx.font = "bold 46px Georgia"; ctx.fillText("VICTORY — The Little Graveyard", VW / 2, 190);
-  ctx.fillStyle = "#efe2bb"; ctx.font = "italic 20px Georgia"; ctx.fillText("The bully who mocked the unmarked grave lies in the dirt. Nobody overlooks you now.", VW / 2, 236);
+function paintVignette(it) { ctx.save(); ctx.globalAlpha = Math.max(0, Math.min(1, it.alpha)); const g = ctx.createRadialGradient(VW / 2, VH / 2, VH * 0.42, VW / 2, VH / 2, VW * 0.62); g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(0.55, it.color + "66"); g.addColorStop(1, it.color); ctx.fillStyle = g; ctx.fillRect(0, 0, VW, VH); ctx.restore(); }
+const STAT_LIQ = { hp: ["#d8443a", "#5a0c10"], composure: ["#4fc08a", "#a8781e"], xp: ["#f0cc6a", "#7a5414"], speed: ["#8fb8e8", "#2a3c66"], jump: ["#8fb8e8", "#2a3c66"], poise: ["#c8b090", "#4a3a2a"] };
+function paintPlate(it, by, me, t) { const id = it.id.slice(6), dim = it.alpha / 0.85; GO.frame(it.x, it.y, it.w, it.h, { alpha: dim, rivets: true });
+  const fr = id === "hp" ? me.hp / 100 : id === "composure" ? me.composure / 1000 : id === "xp" ? Math.min(1, S.xp / 400) : id === "speed" ? S.feel.run / 100 : id === "jump" ? S.feel.jump / 100 : id === "poise" ? Math.min(1, S.feel.poise / 16) : 0;
+  const beat = id === "hp" && me.hp < 35 && me.hp > 0 ? Math.pow(Math.max(0, Math.sin(t * 0.22)), 6) : 0;
+  if (STAT_LIQ[id]) GO.liquid(it.x + 4, it.y + 4, it.w - 8, it.h - 8, fr, STAT_LIQ[id][0], STAT_LIQ[id][1], t, dim * 0.62, beat);
+  if (id === "time") { ctx.save(); ctx.globalAlpha = dim; ctx.strokeStyle = "#c9a960"; ctx.lineWidth = 1.5; const x = it.x + it.w - 76, y = it.y + 8; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 10, y); ctx.lineTo(x, y + 16); ctx.lineTo(x + 10, y + 16); ctx.closePath(); ctx.stroke(); ctx.restore(); }
+  if (id === "xp") { ctx.save(); ctx.globalAlpha = dim; const cx = it.x + it.w + 20, cy = it.y + it.h / 2, g = ctx.createRadialGradient(cx - 4, cy - 4, 1, cx, cy, 15); g.addColorStop(0, "#fff2b8"); g.addColorStop(0.5, "#d8a840"); g.addColorStop(1, "#6a4612"); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, 14, 0, 7); ctx.fill(); ctx.strokeStyle = "#2a1a08"; ctx.lineWidth = 2; ctx.stroke(); ctx.fillStyle = "#3a2408"; ctx.font = "bold 13px Georgia"; ctx.textAlign = "center"; ctx.fillText("✠", cx, cy + 5); ctx.restore(); }
+  const lab = by["label:" + id], val = by["value:" + id]; if (lab) GO.text(lab.text, lab.x + 4, lab.y - 2, { font: "bold 12px Georgia", alpha: lab.alpha, color: "#efe0bc" }); if (val) GO.glyphs(val, { font: "bold 19px Georgia", color: id === "hp" && me.hp < 35 ? "#ffd0c8" : "#f6edd6" }); }
+function gearImg(name) { const g = ORDER.find((k) => GNAME[k] === name); return g ? (g === "bent-fence-picket" ? A.picketR : A[GIMG[g]]) : null; }
+function paintSlot(it, t) { if (it.alpha <= 0.01) return; const dim = it.alpha / 0.85; GO.frame(it.x, it.y, it.w, it.h, { alpha: dim, r: 8 });
+  ctx.save(); ctx.globalAlpha = dim; const im = it.name ? gearImg(it.name) : null; if (im) { const s = Math.min(50 / im.width, 44 / im.height); ctx.drawImage(im, it.x + 32 - im.width * s / 2, it.y + 28 - im.height * s / 2, im.width * s, im.height * s); }
+  else { ctx.fillStyle = "#6c5f50"; ctx.font = "italic 11px Georgia"; ctx.textAlign = "center"; ctx.fillText("empty", it.x + 32, it.y + 32); }
+  const sid = it.id.slice(5); ctx.fillStyle = "#d8c590"; ctx.font = "bold 10px Georgia"; ctx.textAlign = "left"; ctx.fillText({ weapon: "1", offhand: "2", cloak: "3", helm: "4" }[sid], it.x + 5, it.y + 13); ctx.restore(); }
+function paintPulse(it, by) { const [, kind, id] = it.id.split(":"); const a = by["plate:" + id] || by["slot:" + id]; if (!a) return; const k = it.intensity, rise = (1 - k) * 18;
+  ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = k; ctx.strokeStyle = kind === "tier-up" ? "#ffd56a" : "#f0c870"; ctx.lineWidth = 2 + 4 * k; ctx.shadowColor = "#ffc860"; ctx.shadowBlur = 18 * k; ctx.beginPath(); ctx.roundRect(a.x - 3 - (1 - k) * 6, a.y - 3 - (1 - k) * 6, a.w + 6 + (1 - k) * 12, a.h + 6 + (1 - k) * 12, 6); ctx.stroke(); ctx.restore();
+  const isSlot = !!by["slot:" + id] && !by["plate:" + id]; ctx.font = "bold 13px Georgia"; const w = ctx.measureText(it.text).width + 22; const x = isSlot ? a.x : a.x + a.w + (id === "xp" ? 42 : 10), y = isSlot ? a.y - 30 - rise : a.y + 3 - rise * 0.5;
+  ctx.save(); ctx.globalAlpha = Math.min(1, k * 1.6); const g = ctx.createLinearGradient(0, y, 0, y + 24); g.addColorStop(0, "#5a4218"); g.addColorStop(1, "#24180a"); ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(x, y, w, 24, 12); ctx.fill(); ctx.strokeStyle = "#e8c070"; ctx.lineWidth = 1.5; ctx.stroke(); ctx.restore();
+  GO.text(it.text, x + 11, y + 17, { font: "bold 13px Georgia", color: "#ffe6a8", alpha: Math.min(1, k * 1.6) }); }
+function paintSalient(it, t) { const red = it.text === "DODGE", heart = it.id === "salient:heart"; const col = heart ? "#ffd56a" : red ? "#ff4a36" : "#ffd23c"; const w = heart ? 420 : 300, h = 62, x = it.x - w / 2, y = it.y - 44; const p = 0.5 + 0.5 * Math.sin(t * 0.35);
+  ctx.save(); ctx.shadowColor = col; ctx.shadowBlur = 16 + 14 * p; GO.frame(x, y, w, h, { gold: true, filigree: true }); ctx.restore();
+  ctx.save(); ctx.strokeStyle = col; ctx.globalAlpha = 0.6 + 0.4 * p; ctx.lineWidth = 3; ctx.beginPath(); ctx.roundRect(x + 5, y + 5, w - 10, h - 10, 4); ctx.stroke(); ctx.restore();
+  GO.text((heart ? "♥ HEART OF THE WARRIOR · " : red ? "⚠ RED TELL · " : "✦ YELLOW TELL · ") + it.text, it.x, y + 40, { font: "bold " + (heart ? 22 : 26) + "px Georgia", align: "center", color: col }); }
+function paintHudButton(it) { const id = it.id.slice(7), hov = hoverBtn === id; GO.button(it.x, it.y, it.w, it.h, "", { round: true, hover: hov, pressed: it.pressed });
+  ctx.save(); ctx.translate(it.x + it.w / 2, it.y + it.h / 2 + (it.pressed ? 2 : 0)); ctx.fillStyle = hov ? "#ffe9b0" : "#e0cc98"; ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 2.4;
+  if (id === "hud-pause") { ctx.fillRect(-8, -10, 5, 20); ctx.fillRect(3, -10, 5, 20); } else { ctx.beginPath(); ctx.moveTo(0, -13); ctx.lineTo(11, -7); ctx.lineTo(9, 7); ctx.lineTo(0, 14); ctx.lineTo(-9, 7); ctx.lineTo(-11, -7); ctx.closePath(); ctx.stroke(); ctx.beginPath(); ctx.moveTo(0, -7); ctx.lineTo(0, 8); ctx.moveTo(-6, -1); ctx.lineTo(6, -1); ctx.stroke(); }
+  ctx.restore(); GO.text(id === "hud-pause" ? "ESC" : "TAB", it.x + it.w / 2, it.y + it.h + 13, { font: "bold 9px Georgia", align: "center", color: "#bfae86" }); }
+function paintZone() { const z = ZONES[S.zone - 1]; const w = 250, x = VW - 18 - w, y = 88; GO.frame(x, y, w, 44, {}); GO.text("STAGE 1 · ZONE " + S.zone + "/6", x + w / 2, y + 18, { font: "bold 11px Georgia", align: "center", color: "#d8c590" }); GO.text(z.name, x + w / 2, y + 36, { font: "italic 15px Georgia", align: "center", color: "#f2ead8" }); }
+function btnRect(by, id, dy) { const b = by["button:" + id]; return b ? { x: b.x, y: b.y + dy, w: b.w, h: b.h, pressed: b.pressed, hover: hoverBtn === id } : null; }
+function paintHighlight(it, t) { if (ui.state() === "dialogue" || ui.state() === "victory") return; ctx.save(); ctx.globalAlpha = it.alpha; const p = 0.5 + 0.5 * Math.sin(t * 0.12);
+  ctx.globalCompositeOperation = "lighter"; const g = ctx.createLinearGradient(it.x, 0, it.x + it.w, 0); g.addColorStop(0, "rgba(255,200,100,0)"); g.addColorStop(0.15, "rgba(255,200,100," + (0.1 + 0.05 * p) + ")"); g.addColorStop(0.85, "rgba(255,200,100," + (0.1 + 0.05 * p) + ")"); g.addColorStop(1, "rgba(255,200,100,0)"); ctx.fillStyle = g; ctx.fillRect(it.x, it.y, it.w, it.h);
+  ctx.globalCompositeOperation = "source-over"; ctx.strokeStyle = "#f2cf7a"; ctx.lineWidth = 2; ctx.shadowColor = "rgba(255,200,90,0.9)"; ctx.shadowBlur = 10 + 6 * p; ctx.beginPath(); ctx.roundRect(it.x, it.y, it.w, it.h, 6); ctx.stroke();
+  ctx.fillStyle = "#f2cf7a"; ctx.beginPath(); ctx.moveTo(it.x - 12, it.y + it.h / 2 - 7); ctx.lineTo(it.x - 2, it.y + it.h / 2); ctx.lineTo(it.x - 12, it.y + it.h / 2 + 7); ctx.fill(); ctx.restore(); }
+function paintPanel(it, by, t) { const k = it.id.slice(6), a = it.alpha / 0.95, dy = it.y - VH * 0.15; if (a <= 0.01) return;
+  ctx.save(); ctx.globalAlpha = a * (k === "dialogue" ? 0.25 : 0.55); ctx.fillStyle = "#05030a"; ctx.fillRect(0, 0, VW, VH); ctx.restore();
+  ctx.save(); ctx.globalAlpha = a;
+  if (k === "dialogue") { const d = S.dlg || { who: "", lines: [] }; GO.frame(it.x - 60, it.y, it.w + 120, 196, { parchment: true, filigree: true, gold: true }); GO.text(d.who, it.x - 30, it.y + 36, { font: "bold 16px Georgia", color: "#ffcf8a" });
+    d.lines.forEach((l, i) => GO.text(l, it.x - 30, it.y + 76 + i * 30, { font: "italic 18px Georgia", color: "#f3e6c4" })); const b = btnRect(by, "dialogue-next", dy); if (b) GO.button(b.x, b.y, b.w, b.h, "E — continue", b); ctx.restore(); return; }
+  if (k === "victory") { paintVictory(it, by, dy); ctx.restore(); return; }
+  const title = k === "anvil" ? "THE OLD SEXTON'S ANVIL" : k === "loadout" ? "LOADOUT — WHAT THE BONES CARRY" : "PAUSED — THE GRAVEYARD HOLDS ITS BREATH";
+  GO.frame(it.x + 70, it.y - 56, it.w - 140, 46, { gold: true }); GO.text(title, it.x + it.w / 2, it.y - 26, { font: "bold 20px Georgia", align: "center", color: "#ffd9a0" });
+  GO.frame(it.x, it.y, it.w, it.h, { parchment: true, filigree: true });
+  const rowY = (i) => it.y + 20 + i * 48;
+  if (k === "pause") { ["Resume", "Restart Stage 1", "Sound: " + (audioOn ? "on" : "off")].forEach((l, i) => GO.text(l, it.x + it.w / 2, rowY(i) + 29, { font: "bold 18px Georgia", align: "center", color: hoverBtn === "pause-row" + i ? "#ffe9b0" : "#efe2bb" }));
+    ["Move A/D · Jump W/Space · Attack J · Parry K (hold: guard)", "Dodge L/Shift · Gear skill U · Interact E · Gear 1-4 · Loadout Tab/I", "Red tells: DODGE · Yellow tells: PARRY · Knocked down: the Heart of the Warrior"].forEach((l, i) => GO.text(l, it.x + it.w / 2, it.y + 210 + i * 28, { font: "14px Georgia", align: "center", color: "#cdbf9c" }));
+    ctx.restore(); return; }
+  const list = ORDER.filter(owns), foc = ui.focus();
+  GO.text("Mastery XP to pour: " + S.xp, it.x + it.w - 24, it.y + 14, { font: "bold 13px Georgia", align: "right", color: "#cfe3a8" });
+  if (!list.length) GO.text("No gear found yet — you are pure bare bones.", it.x + 40, rowY(0) + 28, { font: "italic 16px Georgia", color: "#bba" });
+  list.forEach((g, i) => { const y = rowY(i), pi = pieceInfo(g), tn = capT(pi.tier), ti = TIERS.indexOf(pi.tier); const im = g === "bent-fence-picket" ? A.picketR : A[GIMG[g]]; const s = Math.min(54 / im.width, 38 / im.height);
+    ctx.drawImage(im, it.x + 48 - im.width * s / 2, y + 22 - im.height * s / 2, im.width * s, im.height * s);
+    GO.text(GNAME[g], it.x + 88, y + 20, { font: "bold 15px Georgia", color: "#efe2bb" }); if (pi.equipped) GO.text("EQUIPPED", it.x + 88, y + 37, { font: "bold 10px Georgia", color: "#9fd08a" });
+    GO.badge(it.x + 296, y + 13, tn, 1); const nx = pi.next, base = [0, 100, 400, 1200][ti]; GO.liquid(it.x + 398, y + 17, 130, 9, nx ? (pi.xp - base) / (nx - base) : 1, TIER_LOOK[capT(TIERS[Math.min(3, ti + 1)])].a, TIER_LOOK[tn].b, t, 1, 0);
+    GO.text(nx ? pi.xp + " / " + nx + " xp" : "MAX", it.x + it.w - 22, y + 26, { font: "11px Georgia", align: "right", color: "#d8c8a0" }); });
+  if (k === "anvil") GO.text("Leave the anvil", it.x + 88, rowY(list.length) + 27, { font: "italic 15px Georgia", color: "#d8c8a0" });
+  const g = list[foc]; const dy0 = it.y + 322;
+  if (g) { const pi = pieceInfo(g), ti = TIERS.indexOf(pi.tier); GO.text(GNAME[g] + (pi.rules.length ? "  ·  rules: " + pi.rules.join(", ") : ""), it.x + it.w / 2, dy0, { font: "bold 14px Georgia", align: "center", color: "#ffe3a0" });
+    ["Scrap", "Honed", "Mastered", "Legendary"].forEach((tn, i) => { const x = it.x + 66 + i * 140; if (i) { ctx.strokeStyle = i <= ti ? "#e8c070" : "#4a3c26"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x - 66, dy0 + 34); ctx.lineTo(x - 2, dy0 + 34); ctx.stroke(); } GO.badge(x, dy0 + 25, tn, i <= ti ? 1 : 0.35, 1.15); });
+    if (k === "anvil" && S.anvilFlash > 0) { const u = S.anvilFlash / 26, cx = it.x + 66 + ti * 140 + 36, cy = dy0 + 35; ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = u; const fg = ctx.createRadialGradient(cx, cy, 0, cx, cy, 60); fg.addColorStop(0, "rgba(255,240,190,0.95)"); fg.addColorStop(1, "rgba(255,170,60,0)"); ctx.fillStyle = fg; ctx.fillRect(cx - 60, cy - 60, 120, 120);
+      ctx.strokeStyle = "#ffe3a0"; ctx.lineWidth = 2; for (let i = 0; i < 14; i++) { const an = i * 0.449 + 0.2, r0 = 14 + (1 - u) * 30, r1 = r0 + 18 + (1 - u) * 40; ctx.beginPath(); ctx.moveTo(cx + Math.cos(an) * r0, cy + Math.sin(an) * r0); ctx.lineTo(cx + Math.cos(an) * r1, cy + Math.sin(an) * r1); ctx.stroke(); }
+      const ry = rowY(foc); ctx.globalAlpha = u * 0.6; ctx.fillStyle = "rgba(255,210,120,0.5)"; ctx.fillRect(it.x + 12, ry, it.w - 24, 44); ctx.restore(); }
+    if (k === "anvil" && S.anvilMsg > 0) { const ma = Math.min(1, S.anvilMsg / 24); ctx.save(); ctx.globalAlpha = ma; GO.frame(it.x + it.w / 2 - 130, dy0 + 66, 260, 30, { gold: true, rivets: false, r: 15 }); ctx.restore(); GO.text("CLANG!  +100 XP poured", it.x + it.w / 2, dy0 + 87, { font: "bold 17px Georgia", align: "center", color: "#ffe9a0", alpha: ma }); } }
+  const f = S.feel; GO.text("Gear-feel now: speed " + f.run + "% · jump " + f.jump + "% · poise " + f.poise + " · load " + f.weight + "  (Combat Mastery → Physics v2)", it.x + it.w / 2, it.y + 432, { font: "13px Georgia", align: "center", color: "#ffe9a0" });
+  const btns = k === "anvil" ? [["anvil-pour", "J · POUR 100 XP"], ["anvil-equip", "K · " + (g && pieceInfo(g).equipped ? "REMOVE" : "EQUIP")], ["anvil-leave", "E · LEAVE"]] : [["loadout-equip", "K · " + (g && pieceInfo(g).equipped ? "REMOVE" : "EQUIP")], ["loadout-close", "TAB · CLOSE"]];
+  for (const [id, lab] of btns) { const b = btnRect(by, id, dy); if (b) GO.button(b.x, b.y, b.w, b.h, lab, Object.assign({ disabled: id === "anvil-pour" && S.xp <= 0 }, b)); }
+  ctx.restore(); }
+function paintVictory(it, by, dy) { const F = S.final || { ticks: S.runTicks }; GO.frame(it.x - 80, it.y, it.w + 160, it.h, { parchment: true, filigree: true, gold: true });
+  GO.text("VICTORY — The Little Graveyard", VW / 2, it.y + 56, { font: "bold 34px Georgia", align: "center", color: "#ffd98a" });
+  GO.text("The bully who mocked the unmarked grave lies in the dirt. Nobody overlooks you now.", VW / 2, it.y + 92, { font: "italic 16px Georgia", align: "center", color: "#efe2bb" });
   const tiers = ORDER.filter(owns).map((g) => GNAME[g] + ": " + pieceInfo(g).tier.toUpperCase());
-  const lines = ["Run time: " + fmt(F.ticks), "Parries: " + S.parries + " (" + S.cleanParries + " perfect)   ·   Dodges: " + S.dodges + "   ·   Kills: " + S.kills + "   ·   Deaths: " + S.deaths, "Route: " + (S.routeHigh && S.routeLow ? "both" : S.routeHigh ? "high (crypt roofs)" : S.routeLow ? "low (foggy tomb alley)" : "—") + (S.relic ? "   ·   Bone Relic found" : ""), ...(tiers.length ? tiers : ["Finished BARE BONES — no gear at all!"])];
-  ctx.font = "19px Georgia"; lines.forEach((l, i) => ctx.fillText(l, VW / 2, 300 + i * 32)); ctx.fillStyle = "#ffe9b0"; ctx.font = "bold 22px Georgia"; ctx.fillText("Press R / tap to replay", VW / 2, 620); }
+  const lines = ["Run time: " + fmt(F.ticks), "Parries: " + S.parries + " (" + S.cleanParries + " perfect)  ·  Dodges: " + S.dodges + "  ·  Kills: " + S.kills + "  ·  Deaths: " + S.deaths, "Route: " + (S.routeHigh && S.routeLow ? "both" : S.routeHigh ? "high (crypt roofs)" : S.routeLow ? "low (foggy tomb alley)" : "—") + (S.relic ? "  ·  Bone Relic found" : ""), ...(tiers.length ? tiers : ["Finished BARE BONES — no gear at all!"])];
+  lines.slice(0, 8).forEach((l, i) => GO.text(l, VW / 2, it.y + 140 + i * 30, { font: "17px Georgia", align: "center", color: "#efe2bb" }));
+  const b = btnRect(by, "victory-replay", dy); if (b) GO.button(b.x, b.y, b.w, b.h, "R · REPLAY", b); }
 
 // ---------- boot + loop ----------
 (async function boot() {
@@ -560,9 +681,11 @@ function drawVictory() { const F = S.final; ctx.fillStyle = "rgba(6,4,10,0.84)";
   if (Q.get("shot")) { try { setupShot(+Q.get("shot")); } catch (e) { if (e !== "STOP") console.error(e); } }
   let last = performance.now(), acc = 0;
   function frame(now) { acc += Math.min(100, now - last); last = now;
-    while (acc >= 1000 / 60) { acc -= 1000 / 60; if (S.mode === "dying") { if (--S.dead <= 0) respawn(); } else step(); for (const k in pressed) pressed[k] = false; if (audio && audioOn) try { audio.step(1 / 60); } catch (e) {} }
+    if (FREEZE) acc = 0; // deterministic screenshot scenes: render only, no wall-clock stepping
+    while (acc >= 1000 / 60) { acc -= 1000 / 60; tickAll(); for (const k in pressed) pressed[k] = false; if (audio && audioOn) try { audio.step(1 / 60); } catch (e) {} }
     render(); requestAnimationFrame(frame); }
   requestAnimationFrame(frame);
+  render(); window.__ready = true;
   window.SW = { get S() { return S; }, combat: () => combat, hero: () => hero, step, render, setupShot, newGame };
 })();
 
@@ -572,7 +695,7 @@ function sim(n, input) { for (let i = 0; i < n; i++) { if (input) input(i); step
 function robotRun(maxTicks) {
   const log = { zones: [], picks: [] }; let t = 0;
   while (t < maxTicks && S.mode !== "victory") {
-    if (S.mode === "dying") { if (--S.dead <= 0) respawn(); t++; continue; }
+    if (S.mode === "dying") { tickAll(); t++; continue; }
     keys.right = true; keys.left = false; keys.jump = false;
     const near = S.enemies.filter((e) => e.alive && Math.abs(e.x - hero.x) < 1.9 && Math.abs(e.y - hero.y) < 2.0 && (e.type !== "warden" || (S.boss.started && S.boss.intro === 0)));
     if (near.length) { keys.right = false; S.face = near[0].x > hero.x ? 1 : -1; }
@@ -584,10 +707,10 @@ function robotRun(maxTicks) {
     if (S.prompt && S.prompt.indexOf("take") >= 0) pressed.use = true;
     const z = S.zone; step(); for (const k in pressed) pressed[k] = false; t++;
     if (S.zone !== z && !log.zones.find((q) => q.z === S.zone)) log.zones.push({ z: S.zone, t });
-    if (S.panel) S.panel = null;
+    if (ui.state() === "loadout" || ui.state() === "anvil" || (ui.state() === "dialogue" && !(S.dlg && S.dlg.boss))) { ui.go("hud"); S.dlg = null; }
   }
   keys.right = false;
-  return { ticks: t, seconds: Math.round(t / 60), victory: S.mode === "victory", zone: S.zone, kills: S.kills, deaths: S.deaths, parries: S.parries, dodges: S.dodges, owned: Object.keys(S.owned), zones: log.zones, hash: combat.hash() };
+  return { ticks: t, seconds: Math.round(t / 60), victory: S.mode === "victory", zone: S.zone, kills: S.kills, deaths: S.deaths, parries: S.parries, dodges: S.dodges, owned: Object.keys(S.owned), zones: log.zones, hash: combat.hash(), uiHash: ui.hash(), worldHash: LW.hash(), uiState: ui.state() };
 }
 function setupShot(n) {
   if (n === 9) { window.__deaths = []; const r = robotRun(60 * 60 * 8); r.deathLog = window.__deaths.slice(0, 12); r.hx = +(hero.x * PPU).toFixed(0); r.hy = +hero.y.toFixed(2); r.grounded = hero.grounded; r.wall = hero.wall; r.st = combat.read("warrior").state; r.dbg = S.dbg; r.dbgA = S.dbgA; r.near = S.enemies.filter((e) => e.alive && Math.abs(e.x - hero.x) < 8).map((e) => e.id + "@" + (e.x * PPU).toFixed(0) + "," + e.y.toFixed(2) + ":" + combat.read(e.id).state + ":hp" + combat.read(e.id).hp); const pre = document.createElement("pre"); pre.id = "out"; pre.textContent = "ROBOT " + JSON.stringify(r); document.body.appendChild(pre); return; }
@@ -604,7 +727,21 @@ function setupShot(n) {
   }
   if (n === 4) { for (const g of ["bent-fence-picket", "rusted-bell-clapper", "oak-barrel-buckler", "tattered-banner-cloak", "tin-bucket-helm"]) { S.picks.find((p) => p.gear === g).taken = true; S.owned[g] = combat.give("warrior", g); }
     equipGear("bent-fence-picket"); equipGear("oak-barrel-buckler"); equipGear("tattered-banner-cloak"); S.xp = 1650; S.enemies.forEach((e) => { if (e.type !== "warden") { e.alive = false; e.dead = 99; } });
-    combat.upgrade("warrior", S.owned["bent-fence-picket"], 450); combat.upgrade("warrior", S.owned["oak-barrel-buckler"], 130); combat.events(); applyFeel(true); tp(ANVIL_X); S.zone = 5; S.zoneShown = 5; S.panel = "anvil"; S.sel = 0; S.toasts = []; }
+    combat.upgrade("warrior", S.owned["bent-fence-picket"], 450); combat.upgrade("warrior", S.owned["oak-barrel-buckler"], 130); combat.events(); applyFeel(true); tp(ANVIL_X); S.zone = 5; S.zoneShown = 5; S.sextonMet = true; openModal("anvil"); S.toasts = []; }
   if (n === 5) { for (const g of ["bent-fence-picket", "oak-barrel-buckler", "tin-bucket-helm"]) { S.picks.find((p) => p.gear === g).taken = true; S.owned[g] = combat.give("warrior", g); equipGear(g); }
     S.enemies.forEach((e) => { if (e.type !== "warden") { e.alive = false; e.dead = 99; } }); S.zoneShown = 6; tp(6000); sim(75, () => { keys.right = true; }); keys.right = false; sim(80); }
+  // ---- v2 eye-pass scenes (UI System v3 + living graveyard). Deterministic: fixed-step sim only, render frozen (?freeze=1)
+  if (n === 21) { const g0 = S.enemies[0]; g0.actor.x = 1250 / PPU; g0.cd = 9999; tp(300); sim(150, (i) => { keys.right = i > 40 && i < 120; }); keys.right = false; sim(60); S.toasts = []; toast("Wake, little skeleton. You start with nothing but bones.", 400); }
+  if (n === 22) { for (const g of ["bent-fence-picket", "oak-barrel-buckler", "tattered-banner-cloak", "tin-bucket-helm"]) takePick(S.picks.find((p) => p.gear === g));
+    sim(40); S.enemies.forEach((e) => { if (e.x * PPU < 3900) { e.alive = false; e.dead = 99; } }); tp(4100); S.face = 1; S.zoneShown = 4;
+    const b = S.enemies.find((e) => e.type === "brute" && e.x0 * PPU === 4300); b.actor.x = hero.x + 2.0; b.cd = 1; const sh = S.enemies.find((e) => e.x0 * PPU === 4650); sh.x = hero.x + 5.5; sh.cd = 1;
+    for (let i = 0; i < 200; i++) { step(); for (const k in pressed) pressed[k] = false; if (b.tell && b.tell.color === "red" && combat.tick > b.tell.from - 24) break; }
+    combat.upgrade("warrior", S.owned["oak-barrel-buckler"], 120); for (const ev of combat.events()) onEvent(ev); syncUI(); for (let i = 0; i < 3; i++) ui.tick(); S.toasts = []; }
+  if (n === 23) { for (const g of ["bent-fence-picket", "rusted-bell-clapper", "oak-barrel-buckler", "tattered-banner-cloak", "tin-bucket-helm"]) { S.picks.find((p) => p.gear === g).taken = true; S.owned[g] = combat.give("warrior", g); }
+    equipGear("bent-fence-picket"); equipGear("oak-barrel-buckler"); equipGear("tattered-banner-cloak"); S.xp = 850; S.enemies.forEach((e) => { if (e.type !== "warden") { e.alive = false; e.dead = 99; } });
+    combat.upgrade("warrior", S.owned["bent-fence-picket"], 330); combat.events(); applyFeel(true); S.sextonMet = true; tp(ANVIL_X); S.zone = 5; S.zoneShown = 5; sim(30);
+    sim(1, () => { pressed.use = true; }); sim(8); sim(1, () => { pressed.down = true; }); sim(6); sim(1, () => { pressed.attack = true; }); sim(1, () => { pressed.attack = true; }); sim(10); S.toasts = []; }
+  if (n === 24) { for (const g of ["bent-fence-picket", "oak-barrel-buckler", "tin-bucket-helm"]) { S.picks.find((p) => p.gear === g).taken = true; S.owned[g] = combat.give("warrior", g); equipGear(g); }
+    S.enemies.forEach((e) => { if (e.type !== "warden") { e.alive = false; e.dead = 99; } }); S.sextonMet = true; S.zoneShown = 6; tp(6000); sim(75, () => { keys.right = true; }); keys.right = false; sim(290);
+    const Wd = S.enemies.find((e) => e.type === "warden"); hero.x = (ARENA.x + ARENA.w / 2 - 170) / PPU; Wd.actor.x = hero.x + 2.3; S.face = 1; sim(80, (i) => { if (i % 26 === 0) pressed.attack = true; }); }
 }
