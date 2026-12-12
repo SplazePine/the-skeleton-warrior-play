@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>The Skeleton Warrior — Stage 1: The Little Graveyard (v0.1)</title>
+<style>html,body{margin:0;height:100%;background:#07060c;overflow:hidden;touch-action:none;font-family:Georgia,serif}
+#wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+canvas{width:100vw;height:56.25vw;max-height:100vh;max-width:177.78vh;image-rendering:auto;background:#000}
+#touch{position:fixed;inset:0;pointer-events:none;display:none}
+#touch button{pointer-events:auto;position:absolute;width:64px;height:64px;border-radius:50%;border:2px solid #c9a96088;background:#1a1426aa;color:#e8d9b0;font:bold 15px Georgia;user-select:none;-webkit-user-select:none}
+body.touch #touch{display:block}</style></head><body>
+<div id="wrap"><canvas id="c" width="1280" height="720"></canvas></div>
+<div id="touch">
+<button data-k="left" style="left:16px;bottom:80px">◀</button><button data-k="right" style="left:96px;bottom:80px">▶</button><button data-k="down" style="left:56px;bottom:12px">▼</button>
+<button data-k="jump" style="right:16px;bottom:16px">JUMP</button><button data-k="attack" style="right:92px;bottom:56px">ATK</button>
+<button data-k="parry" style="right:168px;bottom:16px">PARRY</button><button data-k="dodge" style="right:16px;bottom:96px">DODGE</button>
+<button data-k="skill" style="right:92px;bottom:136px">SKILL</button><button data-k="use" style="right:168px;bottom:96px">E</button>
+<button data-k="gear" style="right:16px;top:12px;width:56px;height:44px;border-radius:10px">GEAR</button></div>
+<script type="module" src="./game.js"></script></body></html>

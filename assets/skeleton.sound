@@ -1,0 +1,19 @@
+# The Skeleton Warrior Stage 1 SFX kit (Audio System v1.1 text kit, procedural only)
+seed 7; room 1.8 .22; bus amb .5
+snd rattle noise bp 1800>900 q 5 d .05 x 4 .045 jit .02 v .35 + square f 220>140 d .03 x 3 .05 v .08 vary 3 .3 max 4
+snd softrattle noise bp 1400>800 q 4 d .04 x 2 .05 jit .02 v .18 vary 2 .3 max 4
+snd clang tri f 1240,1860 d .5 v .35 + noise hp 3000 d .08 v .5 + sine f 620 d .7 v .25 vary 2 .1 wet .4
+snd thud sine f 120>38 d .45 v 1 + noise lp 900>120 d .3 v .8 + square f 55 d .1 v .2 crush 5 vary 2 .15
+snd swing noise bp 900>2400 q 2 a .01 d .12 v .35 vary 3 .2 max 4
+snd hit noise lp 2600>160 d .18 v .7 + sine f 160>50 d .22 v .6 vary 2 .2 max 4
+snd hurt noise bp 600>200 q 2 d .25 v .7 + saw f 180>70 d .25 v .25 vary 1 .2
+snd warn sine f e6,b6 d .35 v .35 + sine f e5 d .4 v .25 vary 1 .05 max 2
+snd yellow sine f a5 d .15 v .18 max 2
+snd beat sine f 62>40 d .18 v .9 + sine f 55>36 a .2 d .16 v .6 max 2
+snd pickup sine f c5,e5,g5,c6 d .6 v .25 + noise hp 6000 d .3 v .08 wet .4
+snd tier saw f c4,g4,c5,e5 lp 400>3000 a .02 d 1.4 v .2 + sine f c3 d 1.4 v .4 wet .5
+snd dodge noise bp 2400>600 q 1.5 d .14 v .3 max 3
+snd break noise lp 4000>200 d .4 v .9 + sine f 300>60 d .35 v .5 crush 4
+snd die noise lp 1200>80 d .7 v .6 + saw f 140>40 d .6 v .3
+snd fog noise lp 260 a 2 h 3 d 2 v .35 + sine f 46 a 2 h 3 d 2 v .15 trem .12 .5 bus amb loop 5 max 2 wet .5
+on start fog
