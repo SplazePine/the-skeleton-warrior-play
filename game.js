@@ -10,12 +10,16 @@ import { createAudio } from "./vendor/audio-system.js";
 const cv = document.getElementById("c"), ctx = cv.getContext("2d");
 const VW = 1280, VH = 720, PPU = 80, GY = 640, WORLD_W = 7200, HK = 0.62;
 const Q = new URLSearchParams(location.search);
+// 4 painted parallax depth layers (Side-Scroll Camera v1 fx rates). L1 sky/castle, L2 mausoleum ridge, L3 crypt walls, L4 play plane + foreground framing.
+const PAR = { sky: 0.10, ridge: 0.35, crypts: 0.68, fore: 1.28 };
+const ONLY = +(Q.get("only") || 0); // debug: draw one depth layer alone (1..4) for the layer breakdown sheet
 const toSX = (m) => m * PPU, toSY = (m) => GY - m * PPU;
 
 // ---------- painted assets ----------
 const A = {};
 const names = ["hero-idle","hero-run","hero-punch","hero-guard","gear-picket","gear-clapper","gear-buckler","gear-cloak","gear-helm","crypt-shade","tomb-brute","ghoul","warden","headstone","fence","barrel","lamp-post","grave-mound","slab-long","slab-short","crate-planks"];
-const plates = ["plate-graveyard","plate-concept-a","plate-belltower","plate-ossuary","plate-mausoleum-gate"];
+const plates = ["layer1-sky-v2"];
+const layerPngs = ["layer2-ridge-v2","layer3-crypts-v2","layer4-fore-strip","ground-v2","ledge-v2"];
 const load = (n, ext) => new Promise((res) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = "./assets/" + n + ext; A[n] = i; });
 function flipped(img) { const c = document.createElement("canvas"); c.width = img.width; c.height = img.height; const x = c.getContext("2d"); x.translate(img.width, 0); x.scale(-1, 1); x.drawImage(img, 0, 0); return c; }
 function darkened(img, a) { const c = document.createElement("canvas"); c.width = img.width; c.height = img.height; const x = c.getContext("2d"); x.drawImage(img, 0, 0); x.globalCompositeOperation = "source-atop"; x.fillStyle = "rgba(10,8,22," + a + ")"; x.fillRect(0, 0, c.width, c.height); return c; }
@@ -109,7 +113,7 @@ function newGame() {
     if (!T.fly) e.actor = world.platformer({ name: id, x: e.x, y: T.h / 2 + 0.01, w: T.w, h: T.h, preset: "crisp", runSpeed: T.speed, jumpSpeed: 0 });
     return e; });
   cam = createCamera({ viewW: VW, viewH: VH, x: 640, y: 360, bounds: { x: 0, y: 0, w: WORLD_W, h: VH },
-    layers: [{ id: "sky", fx: 0.08 }, { id: "far-plates", fx: 0.5 }, { id: "mid-graves", fx: 0.75 }, { id: "play", fx: 1 }, { id: "fore", fx: 1.4 }], shake: { seed: 3, maxX: 16, maxY: 10 } });
+    layers: [{ id: "sky", fx: PAR.sky }, { id: "ridge", fx: PAR.ridge }, { id: "crypts", fx: PAR.crypts }, { id: "play", fx: 1 }, { id: "fore", fx: PAR.fore }], shake: { seed: 3, maxX: 16, maxY: 10 } });
   cam.addZone({ id: "boss-arena", trigger: { x: ARENA.x + 60, y: 0, w: ARENA.w, h: VH }, priority: 2, blend: 40, lock: { x: ARENA.x + ARENA.w / 2, y: 360 }, bounds: { x: ARENA.x, y: 0, w: ARENA.w, h: VH } });
   S = { t: 0, runTicks: 0, face: 1, enemies, picks: PICKS0.map((p) => ({ ...p, taken: false })), owned: {}, weaponChoice: null, xp: 0, parries: 0, cleanParries: 0, dodges: 0, kills: 0,
     hitstop: 0, fx: [], shots: [], toasts: [], zone: 1, zoneShown: 0, panel: null, sel: 0, boss: { started: false, intro: 0, wall: false, phase: 1, done: false }, mode: "play",
@@ -385,30 +389,81 @@ function drawAnvil() { const x = ANVIL_X, y = GY; ctx.save();
   ctx.fillStyle = "#2b2a30"; ctx.strokeStyle = "#0d0c10"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x - 58, y - 78); ctx.lineTo(x + 52, y - 78); ctx.quadraticCurveTo(x + 82, y - 76, x + 92, y - 66); ctx.lineTo(x + 40, y - 60); ctx.lineTo(x + 26, y - 46); ctx.lineTo(x - 26, y - 46); ctx.lineTo(x - 36, y - 60); ctx.lineTo(x - 58, y - 62); ctx.closePath(); ctx.fill(); ctx.stroke();
   ctx.fillStyle = "rgba(255,190,110,0.5)"; ctx.fillRect(x - 54, y - 78, 100, 4);
   ctx.fillStyle = "#e9c88a"; ctx.font = "italic 15px Georgia"; ctx.textAlign = "center"; ctx.fillText("The Old Sexton's Anvil", x, y - 96); ctx.restore(); }
+// ---------- 4-layer painted parallax ----------
+function mirrorTile(img, w, h) { const c = document.createElement("canvas"); c.width = w * 2; c.height = h; const x = c.getContext("2d"); x.drawImage(img, 0, 0, w, h); x.translate(w * 2, 0); x.scale(-1, 1); x.drawImage(img, 0, 0, w, h); return c; }
+function tinted(img, col) { const c = document.createElement("canvas"); c.width = img.width; c.height = img.height; const x = c.getContext("2d"); x.drawImage(img, 0, 0); x.globalCompositeOperation = "source-atop"; x.fillStyle = col; x.fillRect(0, 0, c.width, c.height); return c; }
+function fadeSide(c, right) { const x = c.getContext("2d"); x.globalCompositeOperation = "destination-in"; const g = x.createLinearGradient(0, 0, c.width, 0);
+  if (right) { g.addColorStop(0, "#000"); g.addColorStop(0.7, "#000"); g.addColorStop(1, "rgba(0,0,0,0)"); } else { g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(0.3, "#000"); g.addColorStop(1, "#000"); } x.fillStyle = g; x.fillRect(0, 0, c.width, c.height); return c; }
+function fadeBottom(img, s, frac) { const w = Math.round(img.width * s), h = Math.round(img.height * s); const c = document.createElement("canvas"); c.width = w; c.height = h; const x = c.getContext("2d"); x.drawImage(img, 0, 0, w, h);
+  x.globalCompositeOperation = "destination-in"; const g = x.createLinearGradient(0, 0, 0, h); g.addColorStop(0, "#000"); g.addColorStop(1 - frac, "#000"); g.addColorStop(1, "rgba(0,0,0,0)"); x.fillStyle = g; x.fillRect(0, 0, w, h); return c; }
+function segment(img, sx0, sx1, s) { const w = Math.round((sx1 - sx0) * s), h = Math.round(img.height * s); const c = document.createElement("canvas"); c.width = w; c.height = h; const x = c.getContext("2d"); x.drawImage(img, sx0, 0, sx1 - sx0, img.height, 0, 0, w, h);
+  x.globalCompositeOperation = "destination-in"; const g = x.createLinearGradient(0, 0, w, 0); const e = Math.min(0.12, 26 / w); g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(e, "#000"); g.addColorStop(1 - e, "#000"); g.addColorStop(1, "rgba(0,0,0,0)"); x.fillStyle = g; x.fillRect(0, 0, w, h);
+  const v = x.createLinearGradient(0, 0, 0, h); v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(0.07, "#000"); v.addColorStop(1, "#000"); x.fillStyle = v; x.fillRect(0, 0, w, h); return c; }
+const LY = { ridgeY: 434, cryptS: 0.72, cryptBase: 335, foreS: 0.42, groundS: 0.42, groundLip: 23, ledgeS: 0.30, ledgeLip: 22, skyX: -1494, skyY: -40 };
+// 4layer-v2: crypt object columns in layer3-crypts-v2.png (cut at transparent gaps, never through a silhouette)
+const CRYPT_COLS = [[41, 246], [296, 380], [451, 560], [620, 834], [886, 1078], [1134, 1236]];
+function cutSeg(img, sx0, sx1, s, flip) { const m = 18; sx0 = Math.max(0, sx0 - m); sx1 = Math.min(img.width, sx1 + m); const w = Math.round((sx1 - sx0) * s), h = Math.round(img.height * s);
+  const c = document.createElement("canvas"); c.width = w; c.height = h; const x = c.getContext("2d"); if (flip) { x.translate(w, 0); x.scale(-1, 1); } x.drawImage(img, sx0, 0, sx1 - sx0, img.height, 0, 0, w, h);
+  x.setTransform(1, 0, 0, 1, 0, 0); x.globalCompositeOperation = "destination-in"; const g = x.createLinearGradient(0, 0, w, 0); const e = Math.min(0.2, 16 / w); g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(e, "#000"); g.addColorStop(1 - e, "#000"); g.addColorStop(1, "rgba(0,0,0,0)"); x.fillStyle = g; x.fillRect(0, 0, w, h); return c; }
+function scaled(img, s) { const c = document.createElement("canvas"); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); return c; }
+function buildLayers() {
+  A.ridgeTile = A["layer2-ridge-v2"]; // seamless non-mirrored strip (cross-faded at hill-only columns)
+  const c = A["layer3-crypts-v2"], K = CRYPT_COLS, S_ = LY.cryptS;
+  A.cryptSegs = [cutSeg(c, ...K[0], S_), cutSeg(c, ...K[1], S_), cutSeg(c, ...K[4], S_), cutSeg(c, ...K[2], S_), cutSeg(c, ...K[3], S_), cutSeg(c, ...K[5], S_), cutSeg(c, ...K[2], S_, true), cutSeg(c, ...K[0], S_, true), cutSeg(c, ...K[1], S_), cutSeg(c, ...K[4], S_, true)];
+  const f = A["layer4-fore-strip"]; A.foreTile = mirrorTile(f, f.width * LY.foreS, f.height * LY.foreS);
+  A.groundTile = scaled(A["ground-v2"], LY.groundS);
+  const L = A["ledge-v2"], s = LY.ledgeS, cap = 150; A.ledgeL = cutRaw(L, 0, cap, s); A.ledgeM = cutRaw(L, cap, L.width - cap, s); A.ledgeR = cutRaw(L, L.width - cap, L.width, s);
+}
+function cutRaw(img, sx0, sx1, s) { const w = Math.round((sx1 - sx0) * s), h = Math.round(img.height * s); const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d").drawImage(img, sx0, 0, sx1 - sx0, img.height, 0, 0, w, h); return c; }
+function drawLedge(x0, x1, top) { // thick mossy Gothic stone ledge with carved corbel underside (no legs)
+  const y = top - Math.round(LY.ledgeLip * LY.ledgeS) - 2, Lw = A.ledgeL.width, Rw = A.ledgeR.width, w = x1 - x0;
+  const lw = Math.min(Lw, w / 2), rw = Math.min(Rw, w / 2);
+  ctx.drawImage(A.ledgeL, 0, 0, lw, A.ledgeL.height, x0, y, lw, A.ledgeL.height);
+  for (let x = x0 + lw; x < x1 - rw; x += A.ledgeM.width) { const ww = Math.min(A.ledgeM.width, x1 - rw - x); ctx.drawImage(A.ledgeM, 0, 0, ww, A.ledgeM.height, x, y, ww, A.ledgeM.height); }
+  ctx.drawImage(A.ledgeR, Rw - rw, 0, rw, A.ledgeR.height, x1 - rw, y, rw, A.ledgeR.height);
+}
+const layerLeft = (view, fx) => (view.left + VW / 2) * fx - VW / 2;   // layer-space x at the screen's left edge
+function tileX(img, L, view, fx, y, pad) { const W = img.width, lx = layerLeft(view, fx) - pad; for (let x = Math.floor(lx / W) * W; x < lx + VW + 2 * pad; x += W) ctx.drawImage(img, x, y); }
+function drawSky(L, view) { // Layer 1 — far sky, one moon, distant gothic castle (0.10x)
+  ctx.setTransform(1, 0, 0, 1, 0, 0); const sg = ctx.createLinearGradient(0, 0, 0, VH); sg.addColorStop(0, "#0a0b22"); sg.addColorStop(1, "#1e2448"); ctx.fillStyle = sg; ctx.fillRect(0, 0, VW, VH);
+  ctx.setTransform(...L.sky); const sk = A["layer1-sky-v2"]; ctx.drawImage(sk, LY.skyX, LY.skyY, sk.width * 1.06, sk.height * 1.06);
+  ctx.setTransform(1, 0, 0, 1, 0, 0); const hz = ctx.createLinearGradient(0, 300, 0, VH); hz.addColorStop(0, "rgba(60,72,130,0)"); hz.addColorStop(1, "rgba(60,72,130,0.35)"); ctx.fillStyle = hz; ctx.fillRect(0, 300, VW, VH - 300); }
+function drawRidge(L, view) { // Layer 2 — mid-far mausoleum ridge + weeping willows (0.35x)
+  ctx.setTransform(...L.ridge); tileX(A.ridgeTile, L, view, PAR.ridge, LY.ridgeY, 40);
+  ctx.setTransform(1, 0, 0, 1, 0, 0); const m = ctx.createLinearGradient(0, 420, 0, 640); m.addColorStop(0, "rgba(40,48,96,0)"); m.addColorStop(1, "rgba(40,48,96,0.42)"); ctx.fillStyle = m; ctx.fillRect(0, 420, VW, VH - 420); }
+const CRYPT_GAPS = [150, 230, 120, 260, 180, 300, 140, 210, 260, 190];
+function drawCrypts(L, view) { // Layer 3 — near-mid crypt walls, arches, angels, lanterns, mist (0.68x)
+  ctx.setTransform(...L.crypts); const segs = A.cryptSegs; let period = 0; segs.forEach((g, i) => (period += g.width + CRYPT_GAPS[i]));
+  const lx = layerLeft(view, PAR.crypts) - 60; const y = (g) => GY - 6 - Math.round(LY.cryptBase * LY.cryptS);
+  for (let base = Math.floor(lx / period) * period; base < lx + VW + 120; base += period) { let x = base; segs.forEach((g, i) => { ctx.drawImage(g, x, y(g)); x += g.width + CRYPT_GAPS[i]; }); }
+  ctx.setTransform(1, 0, 0, 1, 0, 0); const t = (S ? S.t : 0); ctx.globalAlpha = 0.5;
+  for (let i = 0; i < 4; i++) { const fxp = ((i * 420 - t * (0.25 + i * 0.05) - view.left * 0.75) % 1680 + 1680) % 1680 - 200; ctx.save(); ctx.translate(fxp, 610); ctx.scale(1, 0.22); const g = ctx.createRadialGradient(0, 0, 10, 0, 0, 340); g.addColorStop(0, "rgba(110,120,170,0.5)"); g.addColorStop(1, "rgba(110,120,170,0)"); ctx.fillStyle = g; ctx.fillRect(-340, -340, 680, 680); ctx.restore(); }
+  ctx.globalAlpha = 1; }
+function drawFore(L, view) { // Layer 4b — foreground framing (1.28x), only below the knees and the top band
+  ctx.setTransform(...L.fore); const fy = VH + 4 - A.foreTile.height; tileX(A.foreTile, L, view, PAR.fore, fy, 80);
+}
 function render() {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  const L = {}; for (const l of cam.layers({ snap: true })) { const m = l.matrix.slice(); if (l.id !== "play" && l.id !== "fore") m[5] = 0; L[l.id] = m; } const view = cam.view();
-  // sky
-  ctx.setTransform(...L.sky); const left = view.left;
-  const sg = ctx.createLinearGradient(0, 0, 0, VH); sg.addColorStop(0, "#0a0b22"); sg.addColorStop(0.6, "#2a2346"); sg.addColorStop(1, "#40304a"); ctx.fillStyle = sg; ctx.fillRect(left * 0.08 - 50, -50, VW + 100, VH + 100);
-  
-  // far painted plates (feathered, one per zone)
-  ctx.setTransform(...L["far-plates"]);
-  for (const z of ZONES) { const cx = (z.x0 + z.x1) / 2; const X = (cx - 640) * 0.5; const scr = X - left * 0.5; if (scr > VW || scr < -1280) continue; ctx.drawImage(A.feather[z.plate], X - 0, 0, 1280, 720); }
-  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = "rgba(14,10,30,0.28)"; ctx.fillRect(0, 0, VW, VH);
-  // mid graves silhouettes
-  ctx.setTransform(...L["mid-graves"]);
-  for (let i = 0; i < 46; i++) { const x = i * 130 + ((i * 53) % 70); const im = A.dark[["headstone", "fence", "headstone", "lamp-post", "grave-mound"][i % 5]]; const s = 0.7; ctx.drawImage(im, x, GY - 18 - im.height * s, im.width * s, im.height * s); }
+  const L = {}; for (const l of cam.layers({ snap: true })) { const m = l.matrix.slice(); if (l.id !== "play") m[5] = 0; L[l.id] = m; } const view = cam.view();
+  if (ONLY) { ctx.fillStyle = "#07060c"; ctx.fillRect(0, 0, VW, VH); }
+  if (!ONLY || ONLY === 1) drawSky(L, view);
+  if (!ONLY || ONLY === 2) drawRidge(L, view);
+  if (!ONLY || ONLY === 3) drawCrypts(L, view);
+  if (ONLY && ONLY < 4) { ctx.setTransform(1, 0, 0, 1, 0, 0); return; }
+  const left = view.left;
   // play layer
   ctx.setTransform(...L.play);
-  const fg = ctx.createLinearGradient(0, GY - 30, 0, VH); fg.addColorStop(0, "rgba(40,34,52,0)"); fg.addColorStop(0.25, "#2a2330"); fg.addColorStop(1, "#120e16");
-  ctx.fillStyle = fg; ctx.fillRect(left - 10, GY - 30, VW + 20, VH - GY + 40);
-  ctx.fillStyle = "#3a3341"; ctx.fillRect(left - 10, GY - 2, VW + 20, 5);
-  for (let x = Math.floor(left / 60) * 60; x < left + VW + 60; x += 60) { ctx.fillStyle = "rgba(90,110,70,0.55)"; ctx.fillRect(x + ((x * 7) % 23), GY - 6, 3, 7); ctx.fillRect(x + 20 + ((x * 3) % 17), GY - 9, 2, 10); }
+  { // painted mossy flagstone path + earthen embankment (4layer-v2), tiled across the play plane
+    const G = A.groundTile, gy = GY - Math.round(LY.groundLip * LY.groundS) - 4; ctx.fillStyle = "#120d0c"; ctx.fillRect(left - 10, gy + 20, VW + 20, VH - gy);
+    for (let x = Math.floor(left / G.width) * G.width; x < left + VW + G.width; x += G.width) ctx.drawImage(G, x, gy);
+    const sh = ctx.createLinearGradient(0, GY + 10, 0, VH); sh.addColorStop(0, "rgba(14,12,30,0)"); sh.addColorStop(1, "rgba(10,8,24,0.55)"); ctx.fillStyle = sh; ctx.fillRect(left - 10, GY + 10, VW + 20, VH - GY);
+    for (const [n, x] of PROPS) { if (n !== "lamp-post" || x < left - 300 || x > left + VW + 300) continue; // warm lantern pool on the ground
+      ctx.save(); ctx.translate(x, GY + 2); ctx.scale(1, 0.25); const g = ctx.createRadialGradient(0, 0, 4, 0, 0, 260); g.addColorStop(0, "rgba(255,176,80,0.42)"); g.addColorStop(1, "rgba(255,150,60,0)"); ctx.fillStyle = g; ctx.fillRect(-260, -260, 520, 520); ctx.restore(); }
+  }
   for (const [n, x] of PROPS) { if (x < left - 300 || x > left + VW + 300) continue; const im = A[n]; ctx.drawImage(im, x - im.width / 2, GY + 6 - im.height, im.width, im.height); }
-  for (const p of PLATS) { const top = toSY(p[2]); const sl = A["slab-long"]; for (let x = p[0]; x < p[1]; x += 120) { const w = Math.min(120, p[1] - x); ctx.drawImage(sl, 0, 0, sl.width * w / 120, sl.height, x, top - 6, w, 30); }
+  for (const p of PLATS) { const top = toSY(p[2]);
     if (!p[3]) { ctx.fillStyle = "#1c1720"; ctx.fillRect(p[0] + 6, top + 22, p[1] - p[0] - 12, GY - top - 22); ctx.fillStyle = "rgba(60,50,70,0.6)"; for (let y = top + 34; y < GY; y += 26) ctx.fillRect(p[0] + 6, y, p[1] - p[0] - 12, 2); }
-    else { ctx.strokeStyle = "#151219"; ctx.lineWidth = 4; for (let x = p[0] + 16; x < p[1]; x += 44) { ctx.beginPath(); ctx.moveTo(x, top + 22); ctx.lineTo(x, Math.min(GY, top + 22 + (p[2] > 2 ? 90 : 40))); ctx.stroke(); } } }
+    drawLedge(p[0], p[1], top); }
   // zone 2 sign
   ctx.fillStyle = "#d8c08a"; ctx.font = "italic 16px Georgia"; ctx.textAlign = "center"; ctx.fillText("↑ crypt roofs   ·   foggy tomb alley →", 1230, GY - 150);
   drawAnvil();
@@ -424,16 +479,15 @@ function render() {
     if (f.kind === "burst") { ctx.fillStyle = f.c; ctx.beginPath(); ctx.arc(x, y, 10 + u * 30, 0, 7); ctx.fill(); }
     if (f.kind === "ring") { ctx.strokeStyle = f.c; ctx.lineWidth = 6; ctx.beginPath(); ctx.ellipse(x, y, 30 + u * 220, 8 + u * 30, 0, 0, 7); ctx.stroke(); }
     ctx.restore(); }
-  // foreground silhouettes (1.4x)
-  ctx.setTransform(...L.fore);
-  ctx.globalAlpha = 0.85; for (let i = 0; i < 26; i++) { const x = i * 560 + ((i * 97) % 200); const im = A.dark2[i % 2 ? "fence" : "lamp-post"]; const s = i % 2 ? 0.9 : 0.75; ctx.drawImage(im, x, VH + 20 - im.height * s, im.width * s, im.height * s); } ctx.globalAlpha = 1;
+  // Layer 4b: foreground framing (1.28x) — bottom edge below the knees + top overhangs only
+  drawFore(L, view);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   // fog + vignette
   const vg = ctx.createRadialGradient(VW / 2, VH / 2, 300, VW / 2, VH / 2, 800); vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,0.55)"); ctx.fillStyle = vg; ctx.fillRect(0, 0, VW, VH);
   if (S.hurtFlash) { ctx.fillStyle = "rgba(160,20,20," + S.hurtFlash / 40 + ")"; ctx.fillRect(0, 0, VW, VH); }
   const redNear = S.enemies.some((e) => e.alive && e.tell && e.tell.color === "red" && combat.tick <= e.tell.to && Math.abs(e.x - hero.x) < 6);
   if (redNear) { ctx.strokeStyle = "rgba(255,40,30," + (0.35 + 0.25 * Math.sin(S.t / 3)) + ")"; ctx.lineWidth = 18; ctx.strokeRect(9, 9, VW - 18, VH - 18); }
-  drawHUD();
+  if (!ONLY) drawHUD();
 }
 function bar(x, y, w, h, v, col, label) { ctx.fillStyle = "rgba(10,6,14,0.75)"; ctx.fillRect(x - 2, y - 2, w + 4, h + 4); ctx.fillStyle = col; ctx.fillRect(x, y, w * Math.max(0, Math.min(1, v)), h); ctx.strokeStyle = "#8a7550"; ctx.lineWidth = 1; ctx.strokeRect(x - 2, y - 2, w + 4, h + 4);
   ctx.fillStyle = "#e9dcb4"; ctx.font = "12px Georgia"; ctx.textAlign = "left"; ctx.fillText(label, x + 4, y + h - 2); }
@@ -499,8 +553,8 @@ function drawVictory() { const F = S.final; ctx.fillStyle = "rgba(6,4,10,0.84)";
 // ---------- boot + loop ----------
 (async function boot() {
   ctx.fillStyle = "#000"; ctx.fillRect(0, 0, VW, VH); ctx.fillStyle = "#e9dcb4"; ctx.font = "24px Georgia"; ctx.textAlign = "center"; ctx.fillText("Digging up the Little Graveyard…", VW / 2, VH / 2);
-  await Promise.all([...names.map((n) => load(n, ".png")), ...plates.map((n) => load(n, ".jpg")), initAudio()]);
-  A.picketR = flipped(A["gear-picket"]); A.feather = {}; for (const p of plates) A.feather[p] = feathered(A[p]); A.feather["plate-graveyard-flip"] = feathered(flipped(A["plate-graveyard"]));
+  await Promise.all([...names.map((n) => load(n, ".png")), ...plates.map((n) => load(n, ".jpg")), ...layerPngs.map((n) => load(n, ".png")), initAudio()]);
+  A.picketR = flipped(A["gear-picket"]); buildLayers();
   A.dark = {}; A.dark2 = {}; for (const n of ["headstone", "fence", "lamp-post", "grave-mound"]) { A.dark[n] = darkened(A[n], 0.55); A.dark2[n] = darkened(A[n], 0.93); }
   newGame();
   if (Q.get("shot")) { try { setupShot(+Q.get("shot")); } catch (e) { if (e !== "STOP") console.error(e); } }
@@ -538,6 +592,7 @@ function robotRun(maxTicks) {
 function setupShot(n) {
   if (n === 9) { window.__deaths = []; const r = robotRun(60 * 60 * 8); r.deathLog = window.__deaths.slice(0, 12); r.hx = +(hero.x * PPU).toFixed(0); r.hy = +hero.y.toFixed(2); r.grounded = hero.grounded; r.wall = hero.wall; r.st = combat.read("warrior").state; r.dbg = S.dbg; r.dbgA = S.dbgA; r.near = S.enemies.filter((e) => e.alive && Math.abs(e.x - hero.x) < 8).map((e) => e.id + "@" + (e.x * PPU).toFixed(0) + "," + e.y.toFixed(2) + ":" + combat.read(e.id).state + ":hp" + combat.read(e.id).hp); const pre = document.createElement("pre"); pre.id = "out"; pre.textContent = "ROBOT " + JSON.stringify(r); document.body.appendChild(pre); return; }
   S.toasts = [];
+  if (n === 11) { tp(+(Q.get("px") || 900)); sim(+(Q.get("sim") || 24)); S.toasts = []; S.zoneShown = S.zone; }
   if (n === 1) { tp(260); sim(40); S.toasts = []; toast("Wake, little skeleton. You start with nothing but bones.", 400); }
   if (n === 2) { for (const g of ["bent-fence-picket", "oak-barrel-buckler", "tattered-banner-cloak", "tin-bucket-helm"]) { const p = S.picks.find((p) => p.gear === g); p.taken = true; S.owned[g] = combat.give("warrior", g); equipGear(g); }
     combat.upgrade("warrior", S.owned["oak-barrel-buckler"], 120); combat.events(); applyFeel(); tp(1500); S.enemies.forEach((e) => { if (e.x < 25) { e.alive = false; e.dead = 99; } }); sim(20); S.toasts = []; toast("Equipped Tin Bucket Helm — speed " + S.feel.run + "%, jump " + S.feel.jump + "%, poise " + S.feel.poise, 400, "#bfe6a8"); S.feelT = 400; }
