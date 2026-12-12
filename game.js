@@ -8,12 +8,13 @@ import { createCombat, PHYS_BASE, TIERS } from "./vendor/combat-mastery.js";
 import { createAudio } from "./vendor/audio-system.js";
 import { createUI3 } from "./vendor/ui-system-v3.js"; // UI System v3 (frozen Fence 33): runtime UI engine — disclosure, salience, modal FSM, springs, act(), pointers
 import { makeGothic, TIER_LOOK } from "./gothic-ui.js"; // Hand-Painted Gothic skin painted at ui.layout() coordinates
-import { createLivingWorld } from "./living-world.js"; // deterministic living graveyard (uses Lighting System v1)
+import { createLivingWorld } from "./living-world.js";
+import * as LV from "./level-stage1.js"; // v0.4 handcrafted vertical Stage 1 layout + painted terrain // deterministic living graveyard (uses Lighting System v1)
 
 const cv = document.getElementById("c"), ctx = cv.getContext("2d");
 const GO = makeGothic(ctx);
-const VW = 1280, VH = 720, PPU = 80, GY = 640, WORLD_W = 7200, HK = 0.62;
-const Q = new URLSearchParams(location.search);
+const VW = 1280, VH = 720, PPU = 80, GY = 640, WORLD_W = LV.WORLD_W, HK = 0.62;
+const Q = new URLSearchParams(location.search); const HITBOX = Q.get("hitbox") === "1"; // ?hitbox=1 collision overlay (off by default)
 // 4 painted parallax depth layers (Side-Scroll Camera v1 fx rates). L1 sky/castle, L2 mausoleum ridge, L3 crypt walls, L4 play plane + foreground framing.
 const PAR = { sky: 0.10, ridge: 0.35, crypts: 0.68, fore: 1.28 };
 const ONLY = +(Q.get("only") || 0); const FREEZE = Q.get("freeze") === "1"; // debug: draw one depth layer alone (1..4) for the layer breakdown sheet
@@ -60,49 +61,38 @@ const MOVES = {
 };
 const REACH = { jab: 1.0, thrust: 1.75, slam: 1.5 };
 const ETYPE = {
-  ghoul: { img: "ghoul", hp: 40, k: 0.7, speed: 3.0, range: 1.25, move: "claw", cd: 70, xp: 40, w: 0.8, h: 1.7, faceR: true },
+  ghoul: { img: "ghoul", hp: 40, k: 0.7, speed: 3.0, range: 1.2, move: "claw", cd: 70, xp: 40, w: 0.8, h: 1.7, faceR: true },
   shade: { img: "crypt-shade", hp: 30, k: 0.72, speed: 2.0, range: 9, move: "cinder", cd: 120, xp: 55, w: 0.9, h: 1.8, fly: true, faceR: false },
   brute: { img: "tomb-brute", hp: 110, k: 0.82, speed: 1.3, range: 1.9, move: "smash", cd: 110, xp: 100, w: 1.6, h: 2.9, faceR: true, poise: 9 },
   warden: { img: "warden", hp: 260, k: 0.86, speed: 2.1, range: 2.1, move: "censer", cd: 60, xp: 0, w: 1.4, h: 3.2, faceR: false, poise: 8 }
 };
 
-// ---------- level (6 handcrafted zones) ----------
-const ZONES = [
-  { id: 1, name: "The Unmarked Grave", x0: 0, x1: 1150, plate: "plate-graveyard" },
-  { id: 2, name: "The Iron Fence Split", x0: 1150, x1: 2650, plate: "plate-graveyard-flip" },
-  { id: 3, name: "Bell-Tower Ruins", x0: 2650, x1: 3850, plate: "plate-belltower" },
-  { id: 4, name: "The Sunken Ossuary", x0: 3850, x1: 5050, plate: "plate-ossuary" },
-  { id: 5, name: "The Old Sexton's Anvil", x0: 5050, x1: 5950, plate: "plate-graveyard" },
-  { id: 6, name: "The Mausoleum Gate", x0: 5950, x1: 7200, plate: "plate-mausoleum-gate" }
-];
-// platforms: [leftPx, rightPx, topMeters, oneWay]
-const PLATS = [
-  [1250, 1450, 1.6, 1], [1520, 1720, 2.8, 1], [1800, 2000, 3.9, 1], [2060, 2300, 4.9, 1], [2380, 2560, 3.4, 1], // high route: crypt roofs & wrought-iron ledges
-  [3180, 3360, 1.2, 1], [3500, 3640, 2.6, 1],
-  [4380, 4540, 2.4, 1], [4580, 4720, 3.7, 1], [4420, 4560, 5.0, 1], // ossuary secret ledge chain
-  [5250, 5330, 0.7, 0]
-];
-const PICKS0 = [
-  { gear: "bent-fence-picket", x: 560, y: 0.35 },
-  { gear: "tattered-banner-cloak", x: 2180, y: 5.25 },
-  { gear: "oak-barrel-buckler", x: 2100, y: 0.4 },
-  { gear: "tin-bucket-helm", x: 2500, y: 0.4 },
-  { gear: "rusted-bell-clapper", x: 3270, y: 1.6 },
-  { relic: true, x: 4490, y: 5.4 }
-];
-const ENEMIES0 = [
-  ["ghoul", 950], ["ghoul", 1650], ["ghoul", 1900], ["ghoul", 2250], ["ghoul", 2420],
-  ["shade", 2950], ["ghoul", 3050], ["shade", 3450], ["ghoul", 3650],
-  ["ghoul", 4050], ["brute", 4300], ["shade", 4650], ["brute", 4850], ["ghoul", 4950],
-  ["warden", 6700]
-];
-const PROPS = [ ["grave-mound", 210], ["headstone", 90], ["fence", 470], ["fence", 640], ["lamp-post", 820], ["headstone", 1080], ["crate-planks", 2460], ["barrel", 2560], ["fence", 1180],
-  ["headstone", 1600], ["headstone", 2000], ["lamp-post", 2620], ["headstone", 2800], ["slab-short", 3000], ["headstone", 3320], ["fence", 3760], ["barrel", 3920],
-  ["headstone", 4180], ["crate-planks", 4600], ["headstone", 4900], ["lamp-post", 5120], ["barrel", 5380], ["crate-planks", 5560], ["lamp-post", 5880], ["fence", 6040], ["headstone", 7080] ];
-const ANVIL_X = 5450, BOSS_X = 6050, ARENA = { x: 5960, w: 1240 };
+// ---------- level (6 handcrafted vertical zones, level-stage1.js) ----------
+const ZONES = LV.ZONES, PICKS0 = LV.PICKS, ENEMIES0 = LV.ENEMIES, PROPS = LV.PROPS;
+const ANVIL_X = LV.ANVIL.x, ANVIL_Y = LV.ANVIL.top, BOSS_X = LV.BOSS_X, ARENA = LV.ARENA;
+// ---------- collision helpers (metres, y-up) ----------
+const box = (x, y, hw, hh) => [x - hw, y - hh, x + hw, y + hh];
+const ov = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+const HERO_HW = 0.35, HERO_HH = 0.95;
+const heroHurt = () => box(hero.x, hero.y, HERO_HW, HERO_HH);
+const enemyBox = (e) => box(e.x, e.y, e.T.w / 2, e.T.h / 2);
+// weapon hitboxes measured from the drawn weapon (fist at +0.70 m, picket tip +2.12 m, clapper head +1.6 m sweeping down) — [near, far, yLo, yHi] vs hero centre
+const HERO_REACH = { jab: [0.2, 0.95, 0.15, 0.85], thrust: [0.2, 2.12, 0.25, 0.85], slam: [0.2, 1.65, -0.35, 0.8] };
+function heroAtkBox(id) { const r = HERO_REACH[id] || HERO_REACH.jab, a = hero.x + S.face * r[0], b = hero.x + S.face * r[1]; return [Math.min(a, b), hero.y + r[2], Math.max(a, b), hero.y + r[3]]; }
+const EREACH = { claw: 0.55, smash: 0.95, censer: 1.25, shove: 0.95, flail: 1.6 }; // reach past the enemy's front edge
+function enemyAtkBox(e, id) { const ew = e.T.w / 2, r = EREACH[id] || 0.55, a = e.x + e.face * ew * 0.3, b = e.x + e.face * (ew + r); return [Math.min(a, b), e.y - e.T.h / 2 + 0.1, Math.max(a, b), e.y + e.T.h * 0.3]; }
+function groundTopAt(xm, fromY) { const px = xm * PPU; let best = -Infinity;
+  for (const b of LV.BLOCKS) if (px >= b[0] && px <= b[1] && b[2] <= fromY + 0.05 && b[2] > best) best = b[2];
+  for (const o of LV.ONEWAYS) if (px >= o[0] && px <= o[1] && o[2] <= fromY + 0.05 && o[2] > best) best = o[2];
+  if (S && S.bridge && S.bridge.state !== "gone" && px >= LV.BRIDGE.x0 && px <= LV.BRIDGE.x1 && S.bridge.top <= fromY + 0.05 && S.bridge.top > best) best = S.bridge.top;
+  return best; }
+function solidAt(b) { for (const k of LV.BLOCKS) if (b[2] * PPU > k[0] && b[0] * PPU < k[1] && b[3] > k[3] && b[1] < k[2]) return true;
+  if (S && S.gate && S.gate.lift < 2.2 && b[2] > LV.GATE.x / PPU - 0.15 && b[0] < LV.GATE.x / PPU + 0.15 && b[1] < S.gate.lift + LV.GATE.h) return true; return false; }
+
 
 // ---------- game state ----------
-let world, hero, combat, cam, S, ui, LW;
+let world, hero, combat, cam, S, ui, LW, BRB, GTB, PT;
+const CAM_TOP = -260, CAM_H = 1300; const camY = (ym) => toSY(ym) - 40; // follow the hero's centre with the view slightly low so pits & ledges ahead stay in sight
 const UI_SLOTS = { weapon: "weapon", offhand: "offhand", cloak: "cloak", head: "helm" };
 const capT = (t) => t ? t[0].toUpperCase() + t.slice(1) : t;
 const uiTaps = []; let hoverBtn = null;
@@ -136,25 +126,30 @@ function tickAll() { if (S.mode === "dying") { if (--S.dead <= 0) respawn(); } e
 window.__hashes = () => ({ combat: combat.hash(), ui: ui.hash(), world: LW.hash(), tick: LW.raw().t });
 const keys = {}, pressed = {};
 function newGame() {
-  world = createPhysics("gravity -20\nfloor 0\n");
-  world.createBody({ name: "wallL", shape: "aabb", type: "static", mass: 0, x: -0.5, y: 10, hw: 0.5, hh: 10 });
-  world.createBody({ name: "wallR", shape: "aabb", type: "static", mass: 0, x: WORLD_W / PPU + 0.5, y: 10, hw: 0.5, hh: 10 });
-  PLATS.forEach((p, i) => world.createBody({ name: "plat" + i, shape: "aabb", type: "static", mass: 0, x: (p[0] + p[1]) / 2 / PPU, y: p[2] - 0.12, hw: (p[1] - p[0]) / 2 / PPU, hh: 0.12, oneWay: !!p[3] }));
-  hero = world.platformer({ name: "warrior", x: 200 / PPU, y: 0.95, w: 0.7, h: 1.9, preset: "crisp" });
+  world = createPhysics("gravity -20\nfloor " + LV.FLOOR + "\n");
+  world.createBody({ name: "wallL", shape: "aabb", type: "static", mass: 0, x: -0.5, y: 0, hw: 0.5, hh: 30 });
+  world.createBody({ name: "wallR", shape: "aabb", type: "static", mass: 0, x: WORLD_W / PPU + 0.5, y: 0, hw: 0.5, hh: 30 });
+  LV.BLOCKS.forEach((b, i) => world.createBody({ name: "block" + i, shape: "aabb", type: "static", mass: 0, x: (b[0] + b[1]) / 2 / PPU, y: (b[2] + b[3]) / 2, hw: (b[1] - b[0]) / 2 / PPU, hh: (b[2] - b[3]) / 2 }));
+  LV.ONEWAYS.forEach((o, i) => world.createBody({ name: "ledge" + i, shape: "aabb", type: "static", mass: 0, x: (o[0] + o[1]) / 2 / PPU, y: o[2] - 0.12, hw: (o[1] - o[0]) / 2 / PPU, hh: 0.12, oneWay: true }));
+  BRB = world.createBody({ name: "bridge", shape: "aabb", type: "static", mass: 0, x: (LV.BRIDGE.x0 + LV.BRIDGE.x1) / 2 / PPU, y: LV.BRIDGE.top - 0.15, hw: (LV.BRIDGE.x1 - LV.BRIDGE.x0) / 2 / PPU, hh: 0.15 });
+  GTB = world.createBody({ name: "portcullis", shape: "aabb", type: "static", mass: 0, x: LV.GATE.x / PPU, y: LV.GATE.h / 2, hw: 0.15, hh: LV.GATE.h / 2 });
+  hero = world.platformer({ name: "warrior", x: 200 / PPU, y: 1.8 + 0.95, w: 0.7, h: 1.9, preset: "crisp" });
   combat = createCombat({ gear: GEAR, moves: MOVES, seed: 12, combos: { "bone-flurry": ["jab", "jab", "jab"], "picket-dance": ["thrust", "thrust"] } });
   combat.fighter({ id: "warrior", hp: 100, composure: 260 });   // BARE BONES: no gear at the start
-  const enemies = ENEMIES0.map(([type, x], i) => { const T = ETYPE[type]; const id = type + i; combat.fighter({ id, hp: T.hp, poise: T.poise || 4 });
-    const e = { id, type, T, x: x / PPU, y: T.fly ? 2 : T.h / 2, x0: x / PPU, vx: 0, face: -1, cd: 60 + i * 7, alive: true, dead: 0, stun: 0, tell: null, flash: 0, kb: 0 };
-    if (!T.fly) e.actor = world.platformer({ name: id, x: e.x, y: T.h / 2 + 0.01, w: T.w, h: T.h, preset: "crisp", runSpeed: T.speed, jumpSpeed: 0 });
+  const enemies = ENEMIES0.map(([type, x, top], i) => { const T = ETYPE[type]; const id = type + i; combat.fighter({ id, hp: T.hp, poise: T.poise || 4 });
+    const y0 = T.fly ? top + 2.0 : top + T.h / 2 + 0.01;
+    const e = { id, type, T, x: x / PPU, y: y0, y0, x0: x / PPU, vx: 0, face: -1, cd: 60 + i * 7, alive: true, dead: 0, stun: 0, tell: null, flash: 0, kb: 0 };
+    if (!T.fly) e.actor = world.platformer({ name: id, x: e.x, y: y0, w: T.w, h: T.h, preset: "crisp", runSpeed: T.speed, jumpSpeed: 0 });
     return e; });
-  cam = createCamera({ viewW: VW, viewH: VH, x: 640, y: 360, bounds: { x: 0, y: 0, w: WORLD_W, h: VH },
+  cam = createCamera({ viewW: VW, viewH: VH, x: 640, y: camY(2.75), bounds: { x: 0, y: CAM_TOP, w: WORLD_W, h: CAM_H }, look: { down: 90, fallSpeed: 260 },
     layers: [{ id: "sky", fx: PAR.sky }, { id: "ridge", fx: PAR.ridge }, { id: "crypts", fx: PAR.crypts }, { id: "play", fx: 1 }, { id: "fore", fx: PAR.fore }], shake: { seed: 3, maxX: 16, maxY: 10 } });
-  cam.addZone({ id: "boss-arena", trigger: { x: ARENA.x + 60, y: 0, w: ARENA.w, h: VH }, priority: 2, blend: 40, lock: { x: ARENA.x + ARENA.w / 2, y: 360 }, bounds: { x: ARENA.x, y: 0, w: ARENA.w, h: VH } });
+  cam.addZone({ id: "boss-arena", trigger: { x: ARENA.x + 60, y: CAM_TOP, w: ARENA.w, h: CAM_H }, priority: 2, blend: 40, lock: { x: ARENA.x + ARENA.w / 2, y: 560 }, bounds: { x: ARENA.x, y: CAM_TOP, w: ARENA.w, h: CAM_H } });
   S = { t: 0, runTicks: 0, face: 1, enemies, picks: PICKS0.map((p) => ({ ...p, taken: false })), owned: {}, weaponChoice: null, xp: 0, parries: 0, cleanParries: 0, dodges: 0, kills: 0,
     hitstop: 0, fx: [], shots: [], toasts: [], zone: 1, zoneShown: 0, panel: null, sel: 0, boss: { started: false, intro: 0, wall: false, phase: 1, done: false }, mode: "play",
-    ckpt: null, glide: 0, pin: 0, dodgeT: 0, dead: 0, relic: false, hurtFlash: 0, feel: null, feelT: 0, lastPatch: null, prompt: "", kdUI: null, routeHigh: false, routeLow: false, deaths: 0 };
+    ckpt: null, glide: 0, pin: 0, dodgeT: 0, dead: 0, relic: false, hurtFlash: 0, feel: null, feelT: 0, lastPatch: null, prompt: "", kdUI: null, routeHigh: false, routeLow: false, deaths: 0,
+    safe: { x: 200 / PPU, y: 2.75 }, iframes: 0, downT: -99, bridge: { state: "idle", t: 0, top: LV.BRIDGE.top, vy: 0 }, gate: { open: false, lift: 0 }, breaks: LV.BREAKS.map(([k, x, top]) => ({ k, x, top, broken: false })), hazardHits: 0, breaksDone: 0 };
   ui = makeUI(); for (const k in uiGear) delete uiGear[k]; S.pulseFx = []; S.anvilFlash = 0; S.anvilMsg = 0; S.dlg = null; S.sextonMet = false;
-  LW = createLivingWorld({ ctx, VW, VH, GY, PPU, WORLD_W, PROPS, A, layerLeft, PAR, seed: 1337 });
+  LW = createLivingWorld({ ctx, VW, VH, GY, PPU, WORLD_W, PROPS: PROPS.filter((p) => p[2] === 0).map((p) => [p[0], p[1]]), A, layerLeft, PAR, seed: 1337 });
   applyFeel(true);
   checkpoint();
   toast("Wake, little skeleton. You start with nothing but bones.", 260);
@@ -214,7 +209,7 @@ function stepGame() {
   if (ui.state() === "hud" && tapped.includes("hud-loadout")) pressed.gear = true;
   const modal = ui.gatesCombat();
   if (modal) panelInput(tapped);
-  if (S.boss.intro > 0) { S.boss.intro--; S.runTicks++; cam.target(toSX(hero.x), 360, { facing: S.face, vx: 0 }); cam.step(); hero.control({ x: 0, y: 0, jump: false }); world.step(1 / 60); if (S.boss.intro === 0) { if (ui.state() === "dialogue") ui.back(); S.dlg = null; } if (S.boss.intro === 0) toast("Parry the YELLOW swings. DODGE the RED flail!", 200, "#ffd36a"); return; }
+  if (S.boss.intro > 0) { S.boss.intro--; S.runTicks++; cam.target(toSX(hero.x), camY(hero.y), { facing: S.face, vx: 0 }); cam.step(); hero.control({ x: 0, y: 0, jump: false }); world.step(1 / 60); if (S.boss.intro === 0) { if (ui.state() === "dialogue") ui.back(); S.dlg = null; } if (S.boss.intro === 0) toast("Parry the YELLOW swings. DODGE the RED flail!", 200, "#ffd36a"); return; }
   S.t++; S.runTicks++;
   if (S.hitstop > 0) { S.hitstop--; return; }
   const me = combat.read("warrior");
@@ -226,7 +221,8 @@ function stepGame() {
   if (mx) S.face = mx > 0 ? 1 : -1;
   if (S.dodgeT > 0) { S.dodgeT--; hero.vx = S.face * 11; }
   if (S.pin > 0) { S.pin--; hero.vy = 0; }
-  hero.control({ x: mx, y: keys.down ? -1 : 0, jump: !!keys.jump && !down && !modal, drop: !modal && keys.down && pressed.jump });
+  const dbl = pressed.down && S.t - S.downT < 16; if (pressed.down) S.downT = S.t; // S+Jump or double-tap S drops through one-way ledges
+  hero.control({ x: mx, y: keys.down ? -1 : 0, jump: !!keys.jump && !down && !modal, drop: !modal && ((keys.down && pressed.jump) || dbl) });
   // combat input
   const ctxs = { wall: !!hero.wall, air: !hero.grounded, ground: !!hero.grounded };
   const wpn = equippedGear("weapon");
@@ -244,6 +240,7 @@ function stepGame() {
   for (const e of S.enemies) enemyThink(e);
   world.step(1 / 60);
   for (const e of S.enemies) if (e.actor) { e.x = e.actor.x; e.y = e.actor.y; }
+  separate(); setPieces(); for (const e of S.enemies) { if (!e.alive && e.dead < 99) e.dead++; if (e.flash > 0) e.flash--; }
   combat.step();
   contacts();
   for (const ev of combat.events()) onEvent(ev);
@@ -256,23 +253,24 @@ function stepGame() {
   S.shots = S.shots.filter((s) => s.life > 0);
   // pickups / interact
   S.prompt = "";
-  for (const p of S.picks) { if (p.taken) continue; if (Math.abs(p.x / PPU - hero.x) < 0.9 && Math.abs(p.y - (hero.y - 0.6)) < 1.6) { S.prompt = "E — take " + (p.relic ? "Forgotten Bone Relic (+150 Mastery XP)" : GNAME[p.gear]); if (pressed.use && !modal) takePick(p); } }
-  if (Math.abs(ANVIL_X / PPU - hero.x) < 1.4 && !S.prompt) { S.prompt = "E — use The Old Sexton's Anvil (upgrade & loadout)"; if (pressed.use && !modal) { openModal("anvil"); healTo(100); checkpoint(); sfx("clang"); } }
+  for (const p of S.picks) { if (p.taken) continue; if (Math.abs(p.x / PPU - hero.x) < 0.9 && Math.abs(p.y - (hero.y - 0.6)) < 1.6) { S.prompt = "E — take " + (p.relic ? "Forgotten Bone Relic (+150 Mastery XP)" : p.xp ? "the XP ember cache (+" + p.xp + " XP)" : GNAME[p.gear]); if (pressed.use && !modal) takePick(p); } }
+  if (!S.gate.open && Math.abs(LV.LEVER.x / PPU - hero.x) < 1.0 && Math.abs(hero.y - 0.95 - LV.LEVER.top) < 0.6 && !S.prompt) { S.prompt = "E — pull the rusted lever (raise the portcullis)"; if (pressed.use && !modal) { S.gate.open = true; sfx("clang"); cam.shake(0.3); toast("The cemetery bell tolls — the portcullis grinds open!", 160, "#ffd9a0"); checkpoint(); } }
+  if (Math.abs(ANVIL_X / PPU - hero.x) < 1.4 && Math.abs(hero.y - 0.95 - ANVIL_Y) < 0.6 && !S.prompt) { S.prompt = "E — use The Old Sexton's Anvil (upgrade & loadout)"; if (pressed.use && !modal) { openModal("anvil"); healTo(100); checkpoint(); sfx("clang"); } }
   if (!S.sextonMet && Math.abs(ANVIL_X / PPU - hero.x) < 6 && ui.state() === "hud") { S.sextonMet = true; S.dlg = { who: "THE OLD SEXTON (a voice in the anvil-smoke)", lines: ["“Bones that walk still need tending. Feed my anvil your Mastery XP,", "and your scrap will remember every clean parry you ever made.”"], t: 300 }; openModal("dialogue"); }
   if (S.dlg && S.dlg.who.startsWith("THE OLD") && ui.state() === "dialogue" && --S.dlg.t <= 0) { ui.back(); S.dlg = null; }
   // zones
   const zx = toSX(hero.x); const z = ZONES.find((z) => zx >= z.x0 && zx < z.x1) || ZONES[0];
   if (z.id !== S.zone) { S.zone = z.id; if (z.id > S.zoneShown) { S.zoneShown = z.id; toast("Zone " + z.id + " — " + z.name, 200, "#ffd9a0"); checkpoint(); } }
-  if (z.id === 2) { if (hero.y > 2.5) S.routeHigh = true; else if (zx > 1650) S.routeLow = true; }
+  if (z.id === 2) { if (hero.y > 2.5) S.routeHigh = true; else if (hero.y < -0.5) S.routeLow = true; }
   // boss start
   if (!S.boss.started && zx > BOSS_X) { S.boss.started = true; S.boss.intro = 270; checkpoint();
-    world.createBody({ name: "arenaGate", shape: "aabb", type: "static", mass: 0, x: ARENA.x / PPU - 0.3, y: 10, hw: 0.3, hh: 10 }); S.boss.wall = true; sfx("warn");
+    world.createBody({ name: "arenaGate", shape: "aabb", type: "static", mass: 0, x: ARENA.x / PPU - 0.3, y: 0, hw: 0.3, hh: 30 }); S.boss.wall = true; sfx("warn");
     S.dlg = { who: "THE MAUSOLEUM BULLY", boss: true, lines: ["“Who's gonna stop me — YOU?! You're that creaking skeleton from outside the mausoleum,", "from that little unmarked grave nobody ever visits!”"] }; openModal("dialogue"); }
   // knockdown UI data
   S.kdUI = down ? combat.read("warrior").kd : null;
   if (down && S.kdUI && combat.tick % 4 === 0 && S.kdUI.target - combat.tick < 3 && S.kdUI.target >= combat.tick) {}
   // camera
-  cam.target(toSX(hero.x), 360, { facing: S.face, vx: hero.vx * PPU });
+  cam.target(toSX(hero.x), camY(hero.y), { facing: S.face, vx: hero.vx * PPU, vy: -hero.vy * PPU });
   cam.step();
   for (const f of S.fx) f.t++; S.fx = S.fx.filter((f) => f.t < (f.life || 30));
   for (const t of S.toasts) t.t--; S.toasts = S.toasts.filter((t) => t.t > 0);
@@ -281,6 +279,7 @@ function stepGame() {
   if (hero.grounded && Math.abs(hero.vx) > 2 && S.t % 18 === 0) sfx(me.composure > 500 ? "softrattle" : "rattle");
 }
 function takePick(p) { p.taken = true; sfx("pickup");
+  if (p.xp) { S.xp += p.xp; toast("XP ember cache! +" + p.xp + " Mastery XP", 140, "#ffe28a"); return; }
   if (p.relic) { S.xp += 150; S.relic = true; toast("Forgotten Bone Relic! +150 Mastery XP for the anvil", 200, "#ffe28a"); return; }
   S.owned[p.gear] = combat.give("warrior", p.gear); equipGear(p.gear);
   const f = S.feel; toast("Equipped " + GNAME[p.gear] + " — speed " + f.run + "%, jump " + f.jump + "%, poise " + f.poise, 220, "#bfe6a8"); }
@@ -289,33 +288,63 @@ function enemyThink(e) {
   if (!e.alive) { if (e.actor) e.actor.control({ x: 0, y: 0, jump: false }); return; }
   const r = combat.read(e.id); const T = e.T;
   if (e.type === "warden" && (!S.boss.started || S.boss.intro > 0)) { if (e.actor) e.actor.control({ x: 0, y: 0, jump: false }); return; }
-  const dx = hero.x - e.x, d = Math.abs(dx); const aggro = d < (e.type === "warden" ? 30 : 11);
+  const dx = hero.x - e.x, d = Math.abs(dx); const dyF = (hero.y - HERO_HH) - (e.y - (T.fly ? 2.0 : T.h / 2)); const aggro = d < (e.type === "warden" ? 30 : e.type === "shade" ? 9 : 7.5) && Math.abs(dyF) < 3.2;
   let mx = 0;
   if (r.state === "idle" && aggro && e.stun <= 0) {
     e.face = dx > 0 ? 1 : -1;
-    if (e.type === "shade") { const want = 6; mx = d < want - 1 ? -Math.sign(dx) : d > want + 1.5 ? Math.sign(dx) : 0; if (Math.abs(e.x + mx * T.speed / 60 - e.x0) < 4) e.x += mx * T.speed / 60; e.y = 2.0 + Math.sin(S.t / 40 + e.x0) * 0.3;
+    if (e.type === "shade") { const want = 6; mx = d < want - 1 ? -Math.sign(dx) : d > want + 1.5 ? Math.sign(dx) : 0; if (Math.abs(e.x + mx * T.speed / 60 - e.x0) < 4) e.x += mx * T.speed / 60; e.y = e.y0 + Math.sin(S.t / 40 + e.x0) * 0.3;
       if (--e.cd <= 0 && d < T.range) { combat.control(e.id, { attack: "cinder" }); e.cd = T.cd; } }
     else {
       let move = T.move;
       if (e.type === "warden") { const hp = r.hp / T.hp; S.boss.phase = hp > 0.6 ? 1 : hp > 0.3 ? 2 : 3;
         const roll = (S.t * 7 + e.cd * 13) % 10; move = S.boss.phase === 1 ? (roll < 6 ? "censer" : "shove") : (roll < 4 ? "flail" : roll < 8 ? "censer" : "shove"); }
       if (d > T.range * 0.85) mx = Math.sign(dx);
-      if (--e.cd <= 0 && d < T.range + 0.3 && Math.abs(hero.y - e.y) < 2.2) { combat.control(e.id, { attack: move }); e.cd = T.cd * (e.type === "warden" && S.boss.phase === 3 ? 0.65 : 1) | 0; }
+      if (mx) { const feet = e.y - T.h / 2, ahead = e.x + mx * (T.w / 2 + 0.15); if (groundTopAt(ahead, feet) < feet - 0.3 || solidAt(box(ahead, e.y + 0.1, 0.05, T.h / 2 - 0.15))) mx = 0; } // edge + wall stop: no walking off ledges into pits
+      if (--e.cd <= 0 && d < T.range + 0.3 && Math.abs(dyF) < 1.0) { combat.control(e.id, { attack: move }); e.cd = T.cd * (e.type === "warden" && S.boss.phase === 3 ? 0.65 : 1) | 0; }
     }
   }
   if (e.stun > 0) e.stun--;
   if (e.kb) { e.kb *= 0.85; if (Math.abs(e.kb) < 0.05) e.kb = 0; }
-  if (e.actor) { e.actor.control({ x: mx, y: 0, jump: false }); if (e.kb) e.actor.vx = e.kb * 6; }
+  if (e.actor) { e.actor.control({ x: mx, y: 0, jump: false }); if (e.kb) { const feet = e.y - T.h / 2; if (groundTopAt(e.x + Math.sign(e.kb) * (T.w / 2 + 0.2), feet) >= feet - 0.3) e.actor.vx = e.kb * 6; else e.kb = 0; } }
 }
-function contacts() {
+function contacts() { // AABB vs AABB: weapon hitbox (drawn weapon length) vs enemy hurtbox; enemy attack box vs hero hurtbox
   const me = combat.read("warrior");
-  if (me.state === "active" && me.move && me.move.kind === "attack") { const reach = REACH[me.move.id] || 1;
-    for (const e of S.enemies) { if (!e.alive) continue; const dx = (e.x - hero.x) * S.face; if (dx > -0.3 && dx < reach + e.T.w / 2 && Math.abs(e.y - hero.y) < e.T.h / 2 + 0.9) { const hr = combat.hit("warrior", e.id); S.dbg = e.id + ":" + JSON.stringify(hr); } } S.dbgA = (S.dbgA || 0) + 1; }
+  if (me.state === "active" && me.move && me.move.kind === "attack") { const hb = heroAtkBox(me.move.id); S.atkBox = hb;
+    for (const e of S.enemies) { if (!e.alive) continue; if (ov(hb, enemyBox(e))) { const hr = combat.hit("warrior", e.id); S.dbg = e.id + ":" + JSON.stringify(hr); } }
+    for (const b of S.breaks) { if (b.broken) continue; const [w, h, xp] = LV.BREAK_SIZE[b.k]; if (ov(hb, [b.x / PPU - w / 2, b.top, b.x / PPU + w / 2, b.top + h])) { b.broken = true; S.breaksDone++; S.xp += xp; fx("burst", b.x / PPU, b.top + h / 2, { c: "#ffd56a", life: 26 }); fx("spark", b.x / PPU, b.top + h / 2, { c: "#e8c890", life: 22 }); sfx("thud"); toast("+" + xp + " XP embers", 50, "#ffe28a"); } }
+    S.dbgA = (S.dbgA || 0) + 1; } else S.atkBox = null;
+  S.eBoxes = [];
   for (const e of S.enemies) { if (!e.alive) continue; const r = combat.read(e.id); if (r.state !== "active" || !r.move || r.move.kind !== "attack") continue;
     if (r.move.id === "cinder") { if (r.move.t0 + MOVES.cinder.w === combat.tick - 1) { const tx = hero.x - e.x, ty = (hero.y) - e.y, L = Math.hypot(tx, ty) || 1, sp = Math.max(0.12, L / 40);
         S.shots.push({ owner: e.id, x: e.x - 0.3 * Math.sign(tx), y: e.y - 0.2, vx: tx / L * sp, vy: ty / L * sp, life: 46, live: true }); sfx("swing"); } continue; }
-    const reach = e.T.range + 0.4; const dx = hero.x - e.x;
-    if (Math.sign(dx) === e.face && Math.abs(dx) < reach && Math.abs(hero.y - e.y) < e.T.h / 2 + 1) combat.hit(e.id, "warrior"); }
+    const ab = enemyAtkBox(e, r.move.id); S.eBoxes.push(ab); if (ov(ab, heroHurt())) combat.hit(e.id, "warrior"); }
+}
+function separate() { // soft body separation: enemies never stack inside the hero's sprite (dodges still pass through), nor inside each other
+  if (S.dodgeT <= 0) for (const e of S.enemies) { if (!e.alive || !e.actor) continue; const ew = e.T.w / 2, dx = e.x - hero.x, minD = HERO_HW + ew - 0.12;
+    if (Math.abs(dx) < minD && Math.abs((e.y - e.T.h / 2) - (hero.y - HERO_HH)) < 1.0) { const dir = dx === 0 ? S.face : Math.sign(dx), push = Math.min(0.12, minD - Math.abs(dx)), nx = e.actor.x + dir * push, feet = e.actor.y - e.T.h / 2;
+      if (!solidAt(box(nx, e.actor.y, ew, e.T.h / 2 - 0.01)) && groundTopAt(nx + dir * ew * 0.5, feet) >= feet - 0.3) e.actor.x = nx; else { const hx = hero.x - dir * push; if (!solidAt(box(hx, hero.y, HERO_HW, HERO_HH - 0.01))) hero.x = hx; } e.x = e.actor.x; } }
+  const G = S.enemies.filter((e) => e.alive && e.actor);
+  for (let i = 0; i < G.length; i++) for (let j = i + 1; j < G.length; j++) { const a = G[i], b = G[j], dx = b.x - a.x, minD = a.T.w / 2 + b.T.w / 2 - 0.2;
+    if (Math.abs(dx) < minD && Math.abs(a.y - a.T.h / 2 - (b.y - b.T.h / 2)) < 0.5) { const p = Math.min(0.06, (minD - Math.abs(dx)) / 2), sg = dx === 0 ? 1 : Math.sign(dx);
+      for (const [e, d] of [[a, -sg], [b, sg]]) { const nx = e.actor.x + d * p, feet = e.actor.y - e.T.h / 2; if (!solidAt(box(nx, e.actor.y, e.T.w / 2, e.T.h / 2 - 0.01)) && groundTopAt(nx, feet) >= feet - 0.3) { e.actor.x = nx; e.x = nx; } } } }
+}
+function hurtHero(dmg, dir, why) { if (S.iframes > 0 || S.dodgeT > 0) return false; const hp = combat.read("warrior").hp; healTo(Math.max(1, hp - dmg)); S.iframes = 50; S.hazardHits++; S.hurtFlash = 14;
+  ui.vignette({ id: "hurt", color: "#8a0d12", strength: 0.7, ticks: 22 }); sfx("hurt"); cam.shake(0.4); fx("burst", hero.x, hero.y + 0.2, { c: "#ff9966" }); hero.vx = dir * 7; hero.vy = 7; if (why) toast(why, 80, "#ffb0a0"); return true; }
+function censerBob() { const c = LV.CENSER, th = c.A * Math.sin(2 * Math.PI * S.t / c.T); return { th, x: c.px / PPU + Math.sin(th) * c.L, y: c.py - Math.cos(th) * c.L }; }
+function setPieces() {
+  if (S.iframes > 0) S.iframes--;
+  const feet = hero.y - HERO_HH, hx = hero.x * PPU, B = S.bridge, BR = LV.BRIDGE;
+  if (B.state === "idle" && hero.grounded && hx > BR.x0 - 20 && hx < BR.x1 + 20 && Math.abs(feet - B.top) < 0.05) { B.state = "shake"; B.t = 40; sfx("rattle"); }
+  else if (B.state === "shake") { if (--B.t <= 0) { B.state = "fall"; B.vy = 0; sfx("break"); } }
+  else if (B.state === "fall") { B.vy -= 0.012; B.top += B.vy; if (B.top < -2.4) { B.state = "gone"; B.t = 240; } }
+  else if (B.state === "gone") { if (--B.t <= 0 && !(hx > BR.x0 - 40 && hx < BR.x1 + 40 && feet < BR.top + 2 && feet > BR.top - 3)) { B.state = "idle"; B.top = BR.top; } }
+  BRB.y = B.state === "gone" ? -60 : B.top - 0.15;
+  if (S.gate.open && S.gate.lift < 3.4) S.gate.lift = Math.min(3.4, S.gate.lift + 0.045); GTB.y = LV.GATE.h / 2 + S.gate.lift;
+  const cb = censerBob(); S.censer = cb; const hb = heroHurt(), cx = Math.max(hb[0], Math.min(cb.x, hb[2])), cy = Math.max(hb[1], Math.min(cb.y, hb[3]));
+  if (Math.hypot(cb.x - cx, cb.y - cy) < LV.CENSER.r) hurtHero(LV.CENSER.dmg, Math.sign(hero.x - cb.x) || -1, "The censer swings into you!");
+  const SP = LV.SPIKES; if (hx > SP.x0 && hx < SP.x1 && feet < SP.y + SP.h - 0.05) { hurtHero(SP.dmg, 0, "The spiked grate bites! Back to safe footing."); fx("ring", hero.x, feet, { life: 24, c: "#ffb060" }); hero.x = S.safe.x; hero.y = S.safe.y; hero.vx = 0; hero.vy = 0; S.iframes = Math.max(S.iframes, 50); }
+  if (hero.y < LV.FLOOR + 2) { hero.x = S.safe.x; hero.y = S.safe.y; hero.vx = hero.vy = 0; }
+  if (hero.grounded && !(hx > BR.x0 - 30 && hx < BR.x1 + 30 && feet > 2) && !(hx > SP.x0 && hx < SP.x1 && feet < -2) && S.iframes <= 0) { const gl = groundTopAt(hero.x - 0.4, feet), gr = groundTopAt(hero.x + 0.4, feet); if (Math.abs(gl - feet) < 0.05 && Math.abs(gr - feet) < 0.05) S.safe = { x: hero.x, y: hero.y }; }
 }
 function onEvent(ev) {
   const e = enemyById(ev.who); const hx = hero.x, hy = hero.y;
@@ -348,7 +377,7 @@ function onEvent(ev) {
   }
 }
 function respawn() { S.deaths++; const c = S.ckpt; combat.restore(c.snap); healTo(100); hero.x = c.x; hero.y = c.y; hero.vx = hero.vy = 0;
-  S.enemies.forEach((e, i) => { e.alive = c.alive[i]; e.dead = e.alive ? 0 : 99; e.tell = null; e.stun = 0; if (e.alive) { e.x = e.x0; if (e.actor) { e.actor.x = e.x0; e.actor.vx = 0; } } });
+  S.enemies.forEach((e, i) => { e.alive = c.alive[i]; e.dead = e.alive ? 0 : 99; e.tell = null; e.stun = 0; e.kb = 0; if (e.alive) { e.x = e.x0; e.y = e.y0; if (e.actor) { e.actor.x = e.x0; e.actor.y = e.y0; e.actor.vx = 0; e.actor.vy = 0; } } }); S.iframes = 40;
   if (S.boss.started && !S.boss.done) { S.boss.intro = 60; }
   S.shots = []; S.mode = "play"; applyFeel(true); toast("You rise again from the grave dirt…", 140); }
 
@@ -357,7 +386,7 @@ const ORDER = ["bent-fence-picket", "rusted-bell-clapper", "oak-barrel-buckler",
 function pourXP(g) { // optimistic, idempotent: applies on frame 1; createUI3 refuses a same-group repeat inside 12 ticks (no double-spend)
   const amt = Math.min(100, S.xp); if (amt <= 0) { toast("No Mastery XP left — earn more by fighting clean!", 90); return { ok: false, reason: "empty" }; }
   const before = { snap: combat.snapshot(), xp: S.xp };
-  const r = ui.act("pour:" + g + ":" + ui.now(), { group: "pour:" + g, apply: () => { S.xp -= amt; combat.upgrade("warrior", S.owned[g], amt); S.anvilFlash = 26; S.anvilMsg = 90; fx("spark", ANVIL_X / PPU, 0.9, { c: "#ffd56a", life: 26 }); sfx("clang"); for (const ev of combat.events()) onEvent(ev); },
+  const r = ui.act("pour:" + g + ":" + ui.now(), { group: "pour:" + g, apply: () => { S.xp -= amt; combat.upgrade("warrior", S.owned[g], amt); S.anvilFlash = 26; S.anvilMsg = 90; fx("spark", ANVIL_X / PPU, ANVIL_Y + 0.9, { c: "#ffd56a", life: 26 }); sfx("clang"); for (const ev of combat.events()) onEvent(ev); },
     undo: () => { combat.restore(before.snap); S.xp = before.xp; applyFeel(true); } });
   if (r.ok) ui.resolve(r.id, true); else if (r.reason === "guard") toast("Steady… the iron is still ringing", 40, "#d8c8a0");
   return r; }
@@ -407,7 +436,7 @@ function drawHero() {
   ctx.save();
   if (S.dodgeT > 0 || (S.ckpt && me.state === "active" && me.move && me.move.kind === "dodge")) ctx.globalAlpha = 0.55;
   // contact shadow
-  ctx.fillStyle = "rgba(0,0,0,0.38)"; ctx.beginPath(); ctx.ellipse(sx, toSY(Math.max(0, hero.grounded ? hero.y - 0.95 : 0)) + 2, 42, 9, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = "rgba(0,0,0,0.38)"; ctx.beginPath(); ctx.ellipse(sx, toSY(Math.max(LV.FLOOR, groundTopAt(hero.x, hero.y - 0.95))) + 2, 34, 8, 0, 0, 7); ctx.fill();
   if (pose === "down") { ctx.translate(sx, feet - 18); ctx.rotate(flip ? 1.45 : -1.45); const img = A["hero-idle"]; ctx.drawImage(img, -img.width * HK / 2, -img.height * HK / 2, img.width * HK, img.height * HK); ctx.restore(); return; }
   const img = A[pose]; const w = img.width * HK, h = img.height * HK; const ox = sx - w / 2, oy = feet - h - bob + 4;
   const an = POSE_ANCH[pose];
@@ -435,34 +464,68 @@ function drawHero() {
   ctx.restore();
 }
 function drawEnemy(e) {
-  const T = e.T, img = A[T.img]; if (!img) return; const r = combat.read(e.id);
-  if (!e.alive) { e.dead++; if (e.dead > 70) return; }
+  const T = e.T, img = A[T.img]; if (!img) return; const r = combat.read(e.id); const gy0 = toSY(Math.max(LV.FLOOR, groundTopAt(e.x, e.y - (T.fly ? 0 : T.h / 2))));
+  if (!e.alive && e.dead > 70) return; // fade is tick-driven (stepGame), never render-driven
   const w = img.width * T.k, h = img.height * T.k; const sx = toSX(e.x); const feet = T.fly ? toSY(e.y) + h * 0.45 : toSY(e.y - T.h / 2) + 4;
   let lunge = 0, lean = 0; if (r.state === "windup") lean = -0.06 * e.face; if (r.state === "active") lunge = 16 * e.face;
   const wob = r.state === "staggered" ? Math.sin(S.t / 2) * 0.06 : 0;
   ctx.save(); if (!e.alive) { ctx.globalAlpha = Math.max(0, 1 - e.dead / 70); }
-  if (!T.fly) { ctx.fillStyle = "rgba(0,0,0,0.35)"; ctx.beginPath(); ctx.ellipse(sx, toSY(0) + 2, w * 0.35, 10, 0, 0, 7); ctx.fill(); }
-  else { ctx.fillStyle = "rgba(255,170,60,0.10)"; ctx.beginPath(); ctx.ellipse(sx, toSY(0) + 2, 50, 8, 0, 0, 7); ctx.fill(); }
+  if (!T.fly) { ctx.fillStyle = "rgba(0,0,0,0.35)"; ctx.beginPath(); ctx.ellipse(sx, gy0 + 2, w * 0.35, 10, 0, 0, 7); ctx.fill(); }
+  else { ctx.fillStyle = "rgba(255,170,60,0.10)"; ctx.beginPath(); ctx.ellipse(sx, gy0 + 2, 50, 8, 0, 0, 7); ctx.fill(); }
   ctx.translate(sx + lunge, feet + (e.alive ? 0 : e.dead * 0.6)); ctx.rotate(lean + wob);
   const tell = e.tell && combat.tick <= e.tell.to + 1 && e.alive ? e.tell : null;
   if (tell) { const pulse = 0.5 + 0.5 * Math.sin(S.t / 3); ctx.shadowColor = tell.color === "red" ? "rgba(255,40,30,0.95)" : "rgba(255,210,60,0.95)"; ctx.shadowBlur = 16 + pulse * 18; }
-  if (e.flash > 0) { e.flash--; ctx.filter = "brightness(2)"; }
+  if (e.flash > 0) { ctx.filter = "brightness(2)"; }
   const flip = T.faceR ? e.face < 0 : e.face > 0;
   drawImg(img, -w / 2, -h, w, h, flip); ctx.filter = "none"; ctx.shadowBlur = 0;
   ctx.restore();
   if (tell) { const yTop = feet - h - 22; const col = tell.color === "red" ? "#ff3b2f" : "#ffd23c";
     ctx.save(); ctx.fillStyle = col; ctx.strokeStyle = "#160a06"; ctx.lineWidth = 4; ctx.font = "bold 40px Georgia"; ctx.textAlign = "center"; ctx.strokeText("!", sx, yTop); ctx.fillText("!", sx, yTop);
-    ctx.globalAlpha = 0.85; ctx.lineWidth = 4; ctx.strokeStyle = col; ctx.beginPath(); ctx.ellipse(sx + e.face * 30, toSY(0) + 2, 70, 14, 0, 0, 7); ctx.stroke();
+    ctx.globalAlpha = 0.85; ctx.lineWidth = 4; ctx.strokeStyle = col; ctx.beginPath(); ctx.ellipse(sx + e.face * 30, gy0 + 2, 70, 14, 0, 0, 7); ctx.stroke();
     ctx.font = "bold 13px Georgia"; ctx.fillText(tell.color === "red" ? "DODGE" : "PARRY", sx, yTop + 18); ctx.restore(); }
   if (e.alive && (r.hp < T.hp || e.type === "warden") && e.type !== "warden") { ctx.fillStyle = "#1b0f0f"; ctx.fillRect(sx - 30, feet - h - 8, 60, 5); ctx.fillStyle = "#c8443a"; ctx.fillRect(sx - 30, feet - h - 8, 60 * r.hp / T.hp, 5); }
   if (e.stun > 0 && e.alive) { ctx.fillStyle = "#ffe28a"; ctx.font = "16px Georgia"; ctx.textAlign = "center"; ctx.fillText("✦ stunned ✦", sx, feet - h - 14); }
 }
-function drawAnvil() { const x = ANVIL_X, y = GY; ctx.save();
+function drawAnvil() { const x = ANVIL_X, y = toSY(ANVIL_Y); ctx.save();
   const g = ctx.createRadialGradient(x, y - 40, 5, x, y - 40, 120); g.addColorStop(0, "rgba(255,170,70,0.45)"); g.addColorStop(1, "rgba(255,120,40,0)"); ctx.fillStyle = g; ctx.fillRect(x - 130, y - 170, 260, 180);
   if (A["slab-short"]) ctx.drawImage(A["slab-short"], x - 46, y - 46, 92, 46);
   ctx.fillStyle = "#2b2a30"; ctx.strokeStyle = "#0d0c10"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x - 58, y - 78); ctx.lineTo(x + 52, y - 78); ctx.quadraticCurveTo(x + 82, y - 76, x + 92, y - 66); ctx.lineTo(x + 40, y - 60); ctx.lineTo(x + 26, y - 46); ctx.lineTo(x - 26, y - 46); ctx.lineTo(x - 36, y - 60); ctx.lineTo(x - 58, y - 62); ctx.closePath(); ctx.fill(); ctx.stroke();
   ctx.fillStyle = "rgba(255,190,110,0.5)"; ctx.fillRect(x - 54, y - 78, 100, 4);
   ctx.fillStyle = "#e9c88a"; ctx.font = "italic 15px Georgia"; ctx.textAlign = "center"; ctx.fillText("The Old Sexton's Anvil", x, y - 96); ctx.restore(); }
+// ---------- v0.4 terrain + set-pieces (painted via level-stage1.js) ----------
+function drawWorld(view) { const t = LW.raw().t;
+  for (const b of LV.BACKWALLS) PT.backwall(b, view, t);
+  for (const b of LV.BLOCKS) PT.block(b, view);
+  for (const [n, x, top] of PROPS) { if (n !== "lamp-post" || x < view.left - 300 || x > view.left + VW + 300) continue; ctx.save(); ctx.translate(x, toSY(top) + 2); ctx.scale(1, 0.25); const g = ctx.createRadialGradient(0, 0, 4, 0, 0, 260); g.addColorStop(0, "rgba(255,176,80,0.42)"); g.addColorStop(1, "rgba(255,150,60,0)"); ctx.fillStyle = g; ctx.fillRect(-260, -260, 520, 520); ctx.restore(); }
+  for (const [n, x, top] of PROPS) { if (x < view.left - 300 || x > view.left + VW + 300) continue; const im = A[n]; ctx.drawImage(im, x - im.width / 2, toSY(top) + 6 - im.height, im.width, im.height); }
+  for (const o of LV.ONEWAYS) PT.oneway(o, view);
+}
+function drawSetPieces(view) { const t = LW.raw().t, B = S.bridge, BR = LV.BRIDGE;
+  if (B.state !== "gone") { const y = toSY(B.top), sh = B.state === "shake" ? Math.sin(S.t * 1.9) * 2.5 : 0, im = A["slab-long"], n = Math.ceil((BR.x1 - BR.x0) / 80);
+    for (let i = 0; i < n; i++) { const x = BR.x0 + i * (BR.x1 - BR.x0) / n, w = (BR.x1 - BR.x0) / n + 2, drop = B.state === "fall" ? (BR.top - B.top) * PPU * (0.6 + 0.15 * i) - (BR.top - B.top) * PPU : 0; ctx.save(); ctx.translate(x + w / 2 + sh, y + 10 + drop); if (B.state === "fall") ctx.rotate((i - n / 2) * 0.04 * (BR.top - B.top)); ctx.drawImage(im, -w / 2, -14, w, 30); ctx.restore(); }
+    if (B.state === "shake") { ctx.fillStyle = "rgba(200,190,170,0.6)"; for (let i = 0; i < 6; i++) ctx.fillRect(BR.x0 + ((S.t * 13 + i * 47) % (BR.x1 - BR.x0)), y + 22 + ((S.t + i * 9) % 30), 3, 3); } }
+  PT.spikes(LV.SPIKES, view);
+  PT.gate(LV.GATE, S.gate.lift, LV.LEVER, S.gate.open, t);
+  for (const b of S.breaks) if (b.x > view.left - 100 && b.x < view.left + VW + 100) PT.breakable(b.k, b.x, b.top, b.broken, t);
+  const c = S.censer || censerBob(); if (LV.CENSER.px > view.left - 300 && LV.CENSER.px < view.left + VW + 300) { ctx.save(); ctx.fillStyle = "rgba(0,0,0,0.35)"; ctx.beginPath(); ctx.ellipse(toSX(c.x), toSY(-2.0) + 2, 26, 6, 0, 0, 7); ctx.fill(); ctx.restore(); PT.censer(LV.CENSER, c.th, t); }
+}
+function drawHitboxes(Lp) { ctx.setTransform(...Lp); ctx.save(); ctx.lineWidth = 2;
+  const R = (b, col, dash) => { ctx.setLineDash(dash ? [6, 4] : []); ctx.strokeStyle = col; ctx.strokeRect(b[0] * PPU, toSY(b[3]), (b[2] - b[0]) * PPU, (b[3] - b[1]) * PPU); };
+  for (const k of LV.BLOCKS) R([k[0] / PPU, Math.max(k[3], k[2] - 6), k[1] / PPU, k[2]], "#00e5ff");
+  if (S.bridge.state !== "gone") R([LV.BRIDGE.x0 / PPU, S.bridge.top - 0.3, LV.BRIDGE.x1 / PPU, S.bridge.top], "#00e5ff");
+  R([LV.GATE.x / PPU - 0.15, S.gate.lift, LV.GATE.x / PPU + 0.15, S.gate.lift + LV.GATE.h], "#00e5ff");
+  for (const o of LV.ONEWAYS) R([o[0] / PPU, o[2] - 0.24, o[1] / PPU, o[2]], "#7dff3a");
+  R([LV.SPIKES.x0 / PPU, LV.SPIKES.y, LV.SPIKES.x1 / PPU, LV.SPIKES.y + LV.SPIKES.h], "#ff9a1f");
+  const c = S.censer || censerBob(); ctx.setLineDash([]); ctx.strokeStyle = "#ff9a1f"; ctx.beginPath(); ctx.arc(toSX(c.x), toSY(c.y), LV.CENSER.r * PPU, 0, 7); ctx.stroke();
+  for (const b of S.breaks) if (!b.broken) { const [w, h] = LV.BREAK_SIZE[b.k]; R([b.x / PPU - w / 2, b.top, b.x / PPU + w / 2, b.top + h], "#ff9a1f", true); }
+  R(heroHurt(), "#39ff6a");
+  for (const e of S.enemies) if (e.alive) { R(enemyBox(e), "#ffe23a"); const r = combat.read(e.id); if (e.tell && combat.tick <= e.tell.to + 1 && r.move && r.move.id !== "cinder") R(enemyAtkBox(e, r.move.id), "#ff2a2a", r.state !== "active"); }
+  if (S.atkBox) R(S.atkBox, "#ff2a2a"); for (const b of S.eBoxes || []) R(b, "#ff2a2a");
+  for (const q of S.shots) if (q.live) { ctx.setLineDash([]); ctx.strokeStyle = "#ff2a2a"; ctx.beginPath(); ctx.arc(toSX(q.x), toSY(q.y), 18, 0, 7); ctx.stroke(); }
+  ctx.restore(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const items = [["#00e5ff", "solid"], ["#7dff3a", "one-way"], ["#ff9a1f", "hazard/brk"], ["#39ff6a", "hero"], ["#ffe23a", "enemy"], ["#ff2a2a", "weapon/tell"]];
+  ctx.fillStyle = "rgba(8,6,12,0.85)"; ctx.fillRect(250, VH - 112, 700, 30); ctx.font = "bold 12px monospace"; ctx.textAlign = "left"; items.forEach(([c, l], i) => { ctx.fillStyle = c; ctx.fillRect(260 + i * 114, VH - 102, 12, 12); ctx.fillText(l, 276 + i * 114, VH - 92); });
+}
 // ---------- 4-layer painted parallax ----------
 function mirrorTile(img, w, h) { const c = document.createElement("canvas"); c.width = w * 2; c.height = h; const x = c.getContext("2d"); x.drawImage(img, 0, 0, w, h); x.translate(w * 2, 0); x.scale(-1, 1); x.drawImage(img, 0, 0, w, h); return c; }
 function tinted(img, col) { const c = document.createElement("canvas"); c.width = img.width; c.height = img.height; const x = c.getContext("2d"); x.drawImage(img, 0, 0); x.globalCompositeOperation = "source-atop"; x.fillStyle = col; x.fillRect(0, 0, c.width, c.height); return c; }
@@ -527,24 +590,15 @@ function render() {
   const left = view.left;
   // play layer
   ctx.setTransform(...L.play);
-  { // painted mossy flagstone path + earthen embankment (4layer-v2), tiled across the play plane
-    const G = A.groundTile, gy = GY - Math.round(LY.groundLip * LY.groundS) - 4; ctx.fillStyle = "#120d0c"; ctx.fillRect(left - 10, gy + 20, VW + 20, VH - gy);
-    for (let x = Math.floor(left / G.width) * G.width; x < left + VW + G.width; x += G.width) ctx.drawImage(G, x, gy);
-    const sh = ctx.createLinearGradient(0, GY + 10, 0, VH); sh.addColorStop(0, "rgba(14,12,30,0)"); sh.addColorStop(1, "rgba(10,8,24,0.55)"); ctx.fillStyle = sh; ctx.fillRect(left - 10, GY + 10, VW + 20, VH - GY);
-    for (const [n, x] of PROPS) { if (n !== "lamp-post" || x < left - 300 || x > left + VW + 300) continue; // warm lantern pool on the ground
-      ctx.save(); ctx.translate(x, GY + 2); ctx.scale(1, 0.25); const g = ctx.createRadialGradient(0, 0, 4, 0, 0, 260); g.addColorStop(0, "rgba(255,176,80,0.42)"); g.addColorStop(1, "rgba(255,150,60,0)"); ctx.fillStyle = g; ctx.fillRect(-260, -260, 520, 520); ctx.restore(); }
-  }
-  for (const [n, x] of PROPS) { if (x < left - 300 || x > left + VW + 300) continue; const im = A[n]; ctx.drawImage(im, x - im.width / 2, GY + 6 - im.height, im.width, im.height); }
+  drawWorld(view);
   LW.playBack(view); ctx.setTransform(...L.play); // ground fog (parts on dash / landing), perched ravens that startle, will-o'-wisps
-  for (const p of PLATS) { const top = toSY(p[2]);
-    if (!p[3]) { ctx.fillStyle = "#1c1720"; ctx.fillRect(p[0] + 6, top + 22, p[1] - p[0] - 12, GY - top - 22); ctx.fillStyle = "rgba(60,50,70,0.6)"; for (let y = top + 34; y < GY; y += 26) ctx.fillRect(p[0] + 6, y, p[1] - p[0] - 12, 2); }
-    drawLedge(p[0], p[1], top); }
-  // zone 2 sign
-  ctx.fillStyle = "#d8c08a"; ctx.font = "italic 16px Georgia"; ctx.textAlign = "center"; ctx.fillText("↑ crypt roofs   ·   foggy tomb alley →", 1230, GY - 150);
+  drawSetPieces(view);
+  ctx.fillStyle = "#d8c08a"; ctx.font = "italic 16px Georgia"; ctx.textAlign = "center"; ctx.fillText("↑ crypt roofs   ·   foggy tomb alley ↓", 1350, toSY(0.8) - 170);
   drawAnvil();
-  if (S.boss.wall) { ctx.fillStyle = "rgba(20,16,26,0.9)"; for (let i = 0; i < 9; i++) ctx.fillRect(ARENA.x - 30 + i * 7, GY - 320, 4, 320); ctx.fillRect(ARENA.x - 34, GY - 324, 70, 8); }
+  if (S.boss.wall) { const fy = toSY(ARENA.floor); ctx.fillStyle = "rgba(20,16,26,0.9)"; for (let i = 0; i < 9; i++) ctx.fillRect(ARENA.x - 30 + i * 7, fy - 320, 4, 320); ctx.fillRect(ARENA.x - 34, fy - 324, 70, 8); }
   for (const p of S.picks) { if (p.taken) continue; const x = p.x, y = toSY(p.y) + Math.sin(S.t / 20) * 5; const gl = ctx.createRadialGradient(x, y, 2, x, y, 60); gl.addColorStop(0, p.relic ? "rgba(180,255,190,0.6)" : "rgba(255,220,140,0.55)"); gl.addColorStop(1, "rgba(255,200,120,0)"); ctx.fillStyle = gl; ctx.fillRect(x - 60, y - 60, 120, 120);
     if (p.relic) { ctx.drawImage(A["hero-idle"], 30, 0, 90, 70, x - 22, y - 18, 45, 35); continue; }
+    if (p.xp) { for (let i = 0; i < 5; i++) { const a = S.t * 0.05 + i * 1.26; const g = ctx.createRadialGradient(x + Math.cos(a) * 14, y + Math.sin(a) * 8, 1, x + Math.cos(a) * 14, y + Math.sin(a) * 8, 9); g.addColorStop(0, "#fff2b8"); g.addColorStop(1, "rgba(240,170,60,0)"); ctx.fillStyle = g; ctx.fillRect(x - 30, y - 24, 60, 48); } continue; }
     const im = p.gear === "bent-fence-picket" ? A.picketR : A[GIMG[p.gear]]; const s = Math.min(90 / im.width, 70 / im.height); ctx.save(); ctx.translate(x, y); if (p.gear === "bent-fence-picket") ctx.rotate(-0.5); ctx.drawImage(im, -im.width * s / 2, -im.height * s / 2, im.width * s, im.height * s); ctx.restore(); }
   for (const e of S.enemies) if (e.x * PPU > left - 300 && e.x * PPU < left + VW + 300) drawEnemy(e);
   drawHero();
@@ -558,6 +612,7 @@ function render() {
   LW.playFront(view);
   drawFore(L, view);
   LW.weather(view);
+  if (HITBOX) drawHitboxes(L.play);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   // fog + vignette
   const vg = ctx.createRadialGradient(VW / 2, VH / 2, 300, VW / 2, VH / 2, 800); vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,0.55)"); ctx.fillStyle = vg; ctx.fillRect(0, 0, VW, VH);
@@ -591,8 +646,8 @@ function overlays(me) {
   const W = S.enemies.find((e) => e.type === "warden");
   if (S.boss.started && W.alive && S.boss.intro === 0) { const r = combat.read(W.id); GO.frame(VW / 2 - 310, VH - 66, 620, 40, { gold: true });
     GO.liquid(VW / 2 - 296, VH - 46, 592, 12, r.hp / W.T.hp, "#c03a8a", "#4a0e34", LW.raw().t, 1, 0); GO.text("THE MAUSOLEUM BULLY · Graveyard Warden — phase " + S.boss.phase, VW / 2, VH - 51, { font: "bold 12px Georgia", align: "center", color: "#ffd9e8" }); }
-  if (S.kdUI) { const kd = S.kdUI; const until = kd.target - combat.tick; ctx.save(); ctx.translate(toSX(hero.x) - cam.view().left, toSY(hero.y) - 120); const pulse = Math.max(0, 1 - Math.abs(until) / 12);
-    ctx.strokeStyle = "rgba(255,230,160," + (0.4 + pulse * 0.6) + ")"; ctx.lineWidth = 3 + pulse * 5; ctx.beginPath(); ctx.arc(0, 0, 22 + pulse * 14, 0, 7); ctx.stroke(); ctx.restore(); GO.text("RISE! " + (kd.got || 0) + "/" + kd.need, toSX(hero.x) - cam.view().left, toSY(hero.y) - 115, { font: "bold 14px Georgia", align: "center", color: "#ffe9b0" }); }
+  if (S.kdUI) { const kd = S.kdUI; const until = kd.target - combat.tick; ctx.save(); ctx.translate(toSX(hero.x) - cam.view().left, toSY(hero.y) - cam.view().top - 120); const pulse = Math.max(0, 1 - Math.abs(until) / 12);
+    ctx.strokeStyle = "rgba(255,230,160," + (0.4 + pulse * 0.6) + ")"; ctx.lineWidth = 3 + pulse * 5; ctx.beginPath(); ctx.arc(0, 0, 22 + pulse * 14, 0, 7); ctx.stroke(); ctx.restore(); GO.text("RISE! " + (kd.got || 0) + "/" + kd.need, toSX(hero.x) - cam.view().left, toSY(hero.y) - cam.view().top - 115, { font: "bold 14px Georgia", align: "center", color: "#ffe9b0" }); }
   // minimal hint ribbon (bottom-right, out of the slots' way)
   const hint = "A/D move · W jump · J attack · K parry · L dodge · U skill · E use · Tab gear · Esc pause"; ctx.font = "11px Georgia"; const hw = ctx.measureText(hint).width + 28;
   ctx.save(); ctx.globalAlpha = 0.8; ctx.fillStyle = "rgba(10,8,14,0.7)"; ctx.fillRect(VW - 18 - hw, VH - 28, hw, 20); ctx.strokeStyle = "#5c4a2e"; ctx.strokeRect(VW - 18 - hw, VH - 28, hw, 20); ctx.restore(); GO.text(hint, VW - 32, VH - 14, { font: "11px Georgia", align: "right", color: "rgba(233,220,180,0.85)" });
@@ -675,7 +730,7 @@ function paintVictory(it, by, dy) { const F = S.final || { ticks: S.runTicks }; 
 (async function boot() {
   ctx.fillStyle = "#000"; ctx.fillRect(0, 0, VW, VH); ctx.fillStyle = "#e9dcb4"; ctx.font = "24px Georgia"; ctx.textAlign = "center"; ctx.fillText("Digging up the Little Graveyard…", VW / 2, VH / 2);
   await Promise.all([...names.map((n) => load(n, ".png")), ...plates.map((n) => load(n, ".jpg")), ...layerPngs.map((n) => load(n, ".png")), initAudio()]);
-  A.picketR = flipped(A["gear-picket"]); buildLayers();
+  A.picketR = flipped(A["gear-picket"]); buildLayers(); PT = LV.createPainter({ ctx, A, PPU, GY, VW, VH }); PT.build();
   A.dark = {}; A.dark2 = {}; for (const n of ["headstone", "fence", "lamp-post", "grave-mound"]) { A.dark[n] = darkened(A[n], 0.55); A.dark2[n] = darkened(A[n], 0.93); }
   newGame();
   if (Q.get("shot")) { try { setupShot(+Q.get("shot")); } catch (e) { if (e !== "STOP") console.error(e); } }
@@ -690,30 +745,42 @@ function paintVictory(it, by, dy) { const F = S.final || { ticks: S.runTicks }; 
 })();
 
 // ---------- deterministic screenshot / test scenes (?shot=N) ----------
-function tp(px, ym = 0.95) { hero.x = px / PPU; hero.y = ym; hero.vx = hero.vy = 0; for (let i = 0; i < 90; i++) { cam.target(px, 360, { facing: S.face, vx: 0 }); cam.step(); } }
+function tp(px, ym = 0.95) { hero.x = px / PPU; hero.y = ym; hero.vx = hero.vy = 0; for (let i = 0; i < 90; i++) { cam.target(px, camY(ym), { facing: S.face, vx: 0 }); cam.step(); } }
 function sim(n, input) { for (let i = 0; i < n; i++) { if (input) input(i); step(); for (const k in pressed) pressed[k] = false; } }
-function robotRun(maxTicks) {
-  const log = { zones: [], picks: [] }; let t = 0;
+function robotRun(maxTicks) { // genuine traversal: holds right, auto-jumps walls & pits, follows LV.ROBOT_NAV hints, times the censer, pulls the lever, fights by tells
+  const log = { zones: [], picks: [], hazards: 0 }; let t = 0, jumpHold = 0, jumpGap = 0, stand = 0, lastX = hero.x, stuckT = 0;
   while (t < maxTicks && S.mode !== "victory") {
-    if (S.mode === "dying") { tickAll(); t++; continue; }
+    if (S.mode === "dying") { tickAll(); t++; jumpHold = 0; stand = 0; continue; }
     keys.right = true; keys.left = false; keys.jump = false;
-    const near = S.enemies.filter((e) => e.alive && Math.abs(e.x - hero.x) < 1.9 && Math.abs(e.y - hero.y) < 2.0 && (e.type !== "warden" || (S.boss.started && S.boss.intro === 0)));
+    const feet = hero.y - HERO_HH, hx = hero.x * PPU, me = combat.read("warrior");
+    const near = S.enemies.filter((e) => e.alive && Math.abs(e.x - hero.x) < 1.9 && (e.T.fly ? Math.abs(e.y - hero.y) < 1.6 : Math.abs((e.y - e.T.h / 2) - feet) < 0.8) && (e.type !== "warden" || (S.boss.started && S.boss.intro === 0)));
     if (near.length) { keys.right = false; S.face = near[0].x > hero.x ? 1 : -1; }
     for (const e of S.enemies) { if (!e.alive || !e.tell) continue; const dt = e.tell.from - combat.tick; if (Math.abs(e.x - hero.x) < 9) { if (e.tell.color === "yellow" && dt === 2) pressed.parry = true; if (e.tell.color === "red" && dt === 3) pressed.dodge = true; } }
-    const tellSoon = S.enemies.some((e) => e.alive && e.tell && e.tell.to >= combat.tick - 1 && e.tell.from - combat.tick < 30 && Math.abs(e.x - hero.x) < 9); if (S.shots.some((q) => q.live && Math.abs(q.x - hero.x) < 1.1 && Math.abs(q.y - hero.y) < 1.4) && combat.read("warrior").state === "idle") pressed.parry = true;
-    if (!pressed.parry && !pressed.dodge && near.length && !tellSoon && combat.read("warrior").state === "idle") pressed.attack = true;
-    if (combat.read("warrior").state === "knockdown" && t % 5 === 0) pressed.attack = true;
-    if (!near.length && Math.abs(hero.vx) < 0.5 && hero.grounded) S.stuck = (S.stuck || 0) + 1; else S.stuck = 0; if ((hero.wall || S.stuck > 6) && t % 40 < 20) keys.jump = true;
-    if (S.prompt && S.prompt.indexOf("take") >= 0) pressed.use = true;
+    const tellSoon = S.enemies.some((e) => e.alive && e.tell && e.tell.to >= combat.tick - 1 && e.tell.from - combat.tick < 30 && Math.abs(e.x - hero.x) < 9); if (S.shots.some((q) => q.live && Math.abs(q.x - hero.x) < 1.1 && Math.abs(q.y - hero.y) < 1.4) && me.state === "idle") pressed.parry = true;
+    if (!pressed.parry && !pressed.dodge && near.length && !tellSoon && me.state === "idle") pressed.attack = true;
+    if (me.state === "knockdown" && t % 5 === 0) pressed.attack = true;
+    let auto = !near.length;
+    // censer: wait at the left of its arc, run when the bob is at the near (left) extreme so you pass under it as it swings away
+    const C = LV.CENSER; if (feet < -1.5 && hx > C.px - 260 && hx < C.px - 150 && !near.length) { const ph = ((S.t % C.T) + C.T) % C.T / C.T; if (!(ph > 0.72 && ph < 0.8)) { keys.right = false; auto = false; } }
+    for (const n of LV.ROBOT_NAV) if (hx >= n.x0 && hx <= n.x1 && Math.abs(feet - n.y0) < 0.15 && hero.grounded && !near.length) { auto = false;
+      if (n.act === "left") { keys.right = false; keys.left = true; } if (n.act === "stand" && stand <= 0) { stand = 52; jumpHold = 22; } if (n.act === "run" && jumpHold <= 0) jumpHold = 20; }
+    if (auto && hero.grounded && jumpHold <= 0 && jumpGap <= 0) { const f = 1, wall = solidAt(box(hero.x + f * (HERO_HW + 0.12), feet + 0.85, 0.08, 0.7));
+      const ahead = groundTopAt(hero.x + 0.55, feet); let land = false; for (let d = 0.8; d <= 3.2; d += 0.2) if (groundTopAt(hero.x + d, feet + 1.5) >= feet - 1.0) { land = true; break; }
+      if (wall || (ahead < feet - 1.2 && land)) jumpHold = 20; }
+    if (stand > 0) { stand--; keys.right = false; keys.left = false; }
+    if (jumpHold > 0) { keys.jump = true; if (--jumpHold === 0) jumpGap = 5; } else if (jumpGap > 0) jumpGap--;
+    if (!near.length && Math.abs(hero.x - lastX) < 0.002 && hero.grounded && !keys.left && keys.right) stuckT++; else stuckT = 0; lastX = hero.x;
+    if (stuckT > 30 && jumpHold <= 0) { jumpHold = 20; stuckT = 0; }
+    if (S.prompt && (S.prompt.indexOf("take") >= 0 || S.prompt.indexOf("pull") >= 0)) pressed.use = true;
     const z = S.zone; step(); for (const k in pressed) pressed[k] = false; t++;
     if (S.zone !== z && !log.zones.find((q) => q.z === S.zone)) log.zones.push({ z: S.zone, t });
     if (ui.state() === "loadout" || ui.state() === "anvil" || (ui.state() === "dialogue" && !(S.dlg && S.dlg.boss))) { ui.go("hud"); S.dlg = null; }
   }
-  keys.right = false;
-  return { ticks: t, seconds: Math.round(t / 60), victory: S.mode === "victory", zone: S.zone, kills: S.kills, deaths: S.deaths, parries: S.parries, dodges: S.dodges, owned: Object.keys(S.owned), zones: log.zones, hash: combat.hash(), uiHash: ui.hash(), worldHash: LW.hash(), uiState: ui.state() };
+  keys.right = false; keys.left = false; keys.jump = false;
+  return { ticks: t, seconds: Math.round(t / 60), victory: S.mode === "victory", zone: S.zone, kills: S.kills, deaths: S.deaths, parries: S.parries, dodges: S.dodges, owned: Object.keys(S.owned), zones: log.zones, hazardHits: S.hazardHits, gateOpen: S.gate.open, routeLow: S.routeLow, minFeet: 0, hash: combat.hash(), uiHash: ui.hash(), worldHash: LW.hash(), uiState: ui.state() };
 }
 function setupShot(n) {
-  if (n === 9) { window.__deaths = []; const r = robotRun(60 * 60 * 8); r.deathLog = window.__deaths.slice(0, 12); r.hx = +(hero.x * PPU).toFixed(0); r.hy = +hero.y.toFixed(2); r.grounded = hero.grounded; r.wall = hero.wall; r.st = combat.read("warrior").state; r.dbg = S.dbg; r.dbgA = S.dbgA; r.near = S.enemies.filter((e) => e.alive && Math.abs(e.x - hero.x) < 8).map((e) => e.id + "@" + (e.x * PPU).toFixed(0) + "," + e.y.toFixed(2) + ":" + combat.read(e.id).state + ":hp" + combat.read(e.id).hp); const pre = document.createElement("pre"); pre.id = "out"; pre.textContent = "ROBOT " + JSON.stringify(r); document.body.appendChild(pre); return; }
+  if (n === 9) { window.__deaths = []; const r = robotRun(60 * 60 * 8); r.deathLog = window.__deaths.slice(0, 12);  r.hx = +(hero.x * PPU).toFixed(0); r.hy = +hero.y.toFixed(2); r.grounded = hero.grounded; r.wall = hero.wall; r.st = combat.read("warrior").state; r.dbg = S.dbg; r.dbgA = S.dbgA; r.near = S.enemies.filter((e) => e.alive && Math.abs(e.x - hero.x) < 8).map((e) => e.id + "@" + (e.x * PPU).toFixed(0) + "," + e.y.toFixed(2) + ":" + combat.read(e.id).state + ":hp" + combat.read(e.id).hp); const pre = document.createElement("pre"); pre.id = "out"; pre.textContent = "ROBOT " + JSON.stringify(r); document.body.appendChild(pre); return; }
   S.toasts = [];
   if (n === 11) { tp(+(Q.get("px") || 900)); sim(+(Q.get("sim") || 24)); S.toasts = []; S.zoneShown = S.zone; }
   if (n === 1) { tp(260); sim(40); S.toasts = []; toast("Wake, little skeleton. You start with nothing but bones.", 400); }
@@ -730,6 +797,17 @@ function setupShot(n) {
     combat.upgrade("warrior", S.owned["bent-fence-picket"], 450); combat.upgrade("warrior", S.owned["oak-barrel-buckler"], 130); combat.events(); applyFeel(true); tp(ANVIL_X); S.zone = 5; S.zoneShown = 5; S.sextonMet = true; openModal("anvil"); S.toasts = []; }
   if (n === 5) { for (const g of ["bent-fence-picket", "oak-barrel-buckler", "tin-bucket-helm"]) { S.picks.find((p) => p.gear === g).taken = true; S.owned[g] = combat.give("warrior", g); equipGear(g); }
     S.enemies.forEach((e) => { if (e.type !== "warden") { e.alive = false; e.dead = 99; } }); S.zoneShown = 6; tp(6000); sim(75, () => { keys.right = true; }); keys.right = false; sim(80); }
+  // ---- v0.4 eye-pass scenes (collision audit + redesigned level). Deterministic fixed-step sim, render frozen (?freeze=1)
+  const giveAll = (list) => { for (const g of list) { const p = S.picks.find((p) => p.gear === g); p.taken = true; S.owned[g] = combat.give("warrior", g); equipGear(g); } };
+  const killBefore = (px) => S.enemies.forEach((e) => { if (e.x0 * PPU < px && e.type !== "warden") { e.alive = false; e.dead = 99; } });
+  if (n === 31) { giveAll(["bent-fence-picket"]); S.zoneShown = 1; tp(1110, 0.3 + 0.95); S.face = 1; const g0 = S.enemies[0]; g0.actor.x = hero.x + 1.55; g0.x = g0.actor.x; g0.cd = 30;
+    let swung = false; for (let i = 0; i < 260; i++) { const r = combat.read(g0.id); if (!swung && r.state === "windup") { pressed.attack = true; swung = true; } step(); for (const k in pressed) pressed[k] = false; if (swung && S.atkBox && g0.alive) break; } S.toasts = []; }
+  if (n === 32) { giveAll(["bent-fence-picket"]); killBefore(1400); S.zoneShown = 2; S.zone = 2; const g1 = S.enemies[1]; g1.actor.x = 1960 / PPU; g1.x = g1.actor.x; tp(1640, -2.0 + 0.95); S.face = 1; sim(30); S.toasts = []; }
+  if (n === 33) { giveAll(["bent-fence-picket", "oak-barrel-buckler", "tin-bucket-helm"]); killBefore(4700); S.zoneShown = 4; S.zone = 4; tp(4900, -0.5 + 0.95); S.face = 1;
+    const br = S.enemies.find((e) => e.type === "brute" && e.x0 * PPU === 5250); br.actor.x = 5230 / PPU; br.cd = 1; const gh = S.enemies.find((e) => e.x0 * PPU === 4980); gh.actor.x = 5180 / PPU;
+    for (let i = 0; i < 240; i++) { step(); for (const k in pressed) pressed[k] = false; if (br.tell && combat.tick > br.tell.from - 20) break; } S.toasts = []; }
+  if (n === 34) { giveAll(["bent-fence-picket", "oak-barrel-buckler", "tin-bucket-helm"]); killBefore(7000); S.sextonMet = true; S.zoneShown = 6; tp(6560, -0.9 + 0.95); sim(75, () => { keys.right = true; }); keys.right = false; sim(290);
+    const Wd = S.enemies.find((e) => e.type === "warden"); hero.x = 7060 / PPU; hero.y = ARENA.floor + 0.95; Wd.actor.x = hero.x + 2.3; S.face = 1; sim(80, (i) => { if (i % 26 === 0) pressed.attack = true; }); S.toasts = []; }
   // ---- v2 eye-pass scenes (UI System v3 + living graveyard). Deterministic: fixed-step sim only, render frozen (?freeze=1)
   if (n === 21) { const g0 = S.enemies[0]; g0.actor.x = 1250 / PPU; g0.cd = 9999; tp(300); sim(150, (i) => { keys.right = i > 40 && i < 120; }); keys.right = false; sim(60); S.toasts = []; toast("Wake, little skeleton. You start with nothing but bones.", 400); }
   if (n === 22) { for (const g of ["bent-fence-picket", "oak-barrel-buckler", "tattered-banner-cloak", "tin-bucket-helm"]) takePick(S.picks.find((p) => p.gear === g));
